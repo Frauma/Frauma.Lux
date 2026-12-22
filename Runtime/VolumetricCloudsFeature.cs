@@ -12,17 +12,29 @@ namespace Frauma.Lux {
 
 		[SerializeField] Shader shader;
 		[SerializeField] Texture3D noise;
+		[SerializeField] RenderPassEvent passEvent = RenderPassEvent.AfterRenderingSkybox;
 
 		public Shader Shader { get => shader; set => shader = value; }
 		public Texture3D Noise { get => noise; set => noise = value; }
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudsFeature.PassEvent"]/*'/>
+		public RenderPassEvent PassEvent {
+			get => passEvent;
+			set {
+				passEvent = value;
+				if (pass != null) {
+					pass.renderPassEvent = value;
+				}
+			}
+		}
 
 		Material material;
 		VolumetricCloudsPass pass;
 
 		public override void Create() {
-			// Clouds are far: a fog pass that should lie over them must run after this event.
+			// By default clouds are far: a fog pass that should lie over them must run after this event.
 			pass = new VolumetricCloudsPass {
-				renderPassEvent = RenderPassEvent.AfterRenderingSkybox
+				renderPassEvent = passEvent
 			};
 		}
 
@@ -82,6 +94,8 @@ namespace Frauma.Lux {
 			public static readonly int AmbientTop = Shader.PropertyToID("_FraumaVCAmbientTop");
 			public static readonly int AmbientBottom = Shader.PropertyToID("_FraumaVCAmbientBottom");
 			public static readonly int March = Shader.PropertyToID("_FraumaVCMarch");
+			public static readonly int Area = Shader.PropertyToID("_FraumaVCArea");
+			public static readonly int AreaFade = Shader.PropertyToID("_FraumaVCAreaFade");
 			public static readonly int Evolve = Shader.PropertyToID("_FraumaVCEvolve");
 			public static readonly int Rotation = Shader.PropertyToID("_FraumaVCRotation");
 			public static readonly int CloudTex = Shader.PropertyToID("_FraumaVCTex");
@@ -157,8 +171,8 @@ namespace Frauma.Lux {
 				data.Noise = noise;
 				data.Clouds = clouds;
 				data.Evolve = new Vector4(evolve.x, evolve.y, evolve.z, clouds.FadeEnd);
-				// The shader samples the noise in pattern space: world positions turned back by the wind rotation.
-				data.Rotation = Matrix4x4.Rotate(Quaternion.Inverse(VolumetricClouds.PatternToWorld));
+				// The shader samples the noise in pattern space: world positions turned (or moved) back by the wind.
+				data.Rotation = VolumetricClouds.WorldToPattern;
 				data.Depth = resources.cameraDepthTexture;
 				data.DepthSize = depthSize;
 
@@ -177,6 +191,8 @@ namespace Frauma.Lux {
 					d.Block.SetVector(Ids.AmbientTop, c.AmbientTop);
 					d.Block.SetVector(Ids.AmbientBottom, c.AmbientBottom);
 					d.Block.SetVector(Ids.March, c.March);
+					d.Block.SetVector(Ids.Area, c.Area);
+					d.Block.SetFloat(Ids.AreaFade, c.AreaFade);
 					d.Block.SetVector(Ids.Evolve, d.Evolve);
 					d.Block.SetMatrix(Ids.Rotation, d.Rotation);
 					d.Block.SetTexture(Ids.CameraDepth, (RTHandle)d.Depth);

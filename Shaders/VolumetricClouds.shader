@@ -1,6 +1,7 @@
-// Volumetric clouds around a planet, drawn by Frauma.Lux.VolumetricCloudsFeature.
+// Volumetric clouds around a planet or over flat ground, drawn by Frauma.Lux.VolumetricCloudsFeature.
 // Pass 0 (March), at reduced resolution: intersects each view ray with a spherical cloud shell around the planet
-// (stopping at the planet, the scene depth and the fade end) and marches it. Density: the Perlin-Worley shape (R of
+// (or a horizontal slab when the planet radius is 0), stopping at the planet, the scene depth and the fade end, and
+// marches it. Density: the Perlin-Worley shape (R of
 // the noise volume), its coverage varied by a low-frequency weather sample of the same channel, shaped by a cumulus
 // height profile and eroded by Worley detail (GBA). Light: a short march toward the main light (Beer's law, three
 // multiple-scattering octaves after Hillaire 2016, dual-lobe Henyey-Greenstein, powder), the planet's shadow, and an
@@ -43,7 +44,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			TEXTURE3D(_FraumaVCNoise);
 			SAMPLER(sampler_FraumaVCNoise);
 
-			float4 _FraumaVCShell;         // x planet radius, y cloud base radius, z cloud top radius, w 1 / thickness
+			float4 _FraumaVCShell;         // x planet radius, y cloud base radius, z cloud top radius, w 1 / thickness; flat layer: x 0, y and z heights
 			float4 _FraumaVCShape;         // x shape, y detail, z weather frequency (1/m), w detail erosion
 			float4 _FraumaVCCover;         // x coverage, y weather strength, z extinction (1/m) at full density, w powder
 			float4 _FraumaVCScatter;       // rgb albedo (linear), w sun scale
@@ -52,7 +53,9 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			float4 _FraumaVCAmbientBottom; // rgb ambient radiance at the cloud base (linear)
 			float4 _FraumaVCMarch;         // x steps, y light steps, z fade start (m), w 1 / (fade end - fade start)
 			float4 _FraumaVCEvolve;        // xyz detail drift (m, pattern space), w fade end (m)
-			float4x4 _FraumaVCRotation;    // world -> pattern space (the wind's rotation of the cloud field)
+			float4 _FraumaVCArea;          // flat layer: xy centre, zw half size (world xz) of the area with clouds; half size 0: everywhere
+			float _FraumaVCAreaFade;       // distance over which clouds thin out inside the area's edge
+			float4x4 _FraumaVCRotation;    // world -> pattern space (undoes the wind's turn or drift of the cloud field)
 
 			// Ray against a sphere at the origin: (near, far) distances, or (1, -1) when it misses.
 			float2 RaySphere(float3 origin, float3 direction, float radius)
@@ -68,6 +71,35 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				return float2(-b - s, -b + s);
 			}
 
+			bool IsFlat()
+			{
+				return _FraumaVCShell.x <= 0.0;
+			}
+
+			// Ray against the flat layer: (near, far) distances to its two planes.
+			float2 RaySlab(float3 origin, float3 direction)
+			{
+				float y = abs(direction.y) < 1e-5 ? 1e-5 : direction.y;
+				float2 t = (_FraumaVCShell.yz - origin.y) / y;
+				return float2(min(t.x, t.y), max(t.x, t.y));
+			}
+
+			// 1 inside the area with clouds, falling to 0 at its edge.
+			float AreaMask(float3 positionWS)
+			{
+				if (!IsFlat() || _FraumaVCArea.z <= 0.0)
+				{
+					return 1.0;
+				}
+				float2 inside = _FraumaVCArea.zw - abs(positionWS.xz - _FraumaVCArea.xy);
+				return saturate(min(inside.x, inside.y) / _FraumaVCAreaFade);
+			}
+
+			float3 ToPattern(float3 positionWS)
+			{
+				return mul(_FraumaVCRotation, float4(positionWS, 1.0)).xyz;
+			}
+
 			float RemapRange(float x, float a, float b, float c, float d)
 			{
 				return c + (x - a) * (d - c) / (b - a);
@@ -75,7 +107,8 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 
 			float HeightFraction(float3 positionWS)
 			{
-				return saturate((length(positionWS) - _FraumaVCShell.y) * _FraumaVCShell.w);
+				float altitude = IsFlat() ? positionWS.y : length(positionWS);
+				return saturate((altitude - _FraumaVCShell.y) * _FraumaVCShell.w);
 			}
 
 			// Cumulus profile: a quick rise off a flat base, rounded off toward the top.
@@ -94,9 +127,12 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			{
 				float weather = Noise(q * _FraumaVCShape.z).r;
 				// At least a sliver of coverage, so the remap below never divides by zero.
-				float coverage = clamp(_FraumaVCCover.x + (weather - 0.5) * 2.0 * _FraumaVCCover.y, 1e-3, 1.0);
+				float wanted = _FraumaVCCover.x + (weather - 0.5) * 2.0 * _FraumaVCCover.y;
+				float coverage = clamp(wanted, 1e-3, 1.0);
+				// A negative base coverage asks for open sky between weather patches: drop the specks that sliver leaves.
+				float patchMask = _FraumaVCCover.x < 0.0 ? saturate(wanted * 20.0) : 1.0;
 				float shape = Noise(q * _FraumaVCShape.x).r * HeightProfile(h);
-				return saturate(RemapRange(shape, 1.0 - coverage, 1.0, 0.0, 1.0));
+				return saturate(RemapRange(shape, 1.0 - coverage, 1.0, 0.0, 1.0)) * patchMask;
 			}
 
 			// Erodes the shape's edges with Worley detail: wispy near the base, billowy toward the top.
@@ -124,13 +160,21 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			// Optical depth from p toward the light through the cloud shape; very large inside the planet's shadow.
 			float LightOpticalDepth(float3 p, float3 lightDirection)
 			{
-				float2 planet = RaySphere(p, lightDirection, _FraumaVCShell.x);
-				if (planet.x > 0.0 && planet.x <= planet.y)
+				float exitDistance;
+				if (IsFlat())
 				{
-					return 1e4;
+					exitDistance = RaySlab(p, lightDirection).y;
 				}
-				float2 top = RaySphere(p, lightDirection, _FraumaVCShell.z);
-				float marchLength = min(max(top.y, 0.0), _FraumaVCPhase.w);
+				else
+				{
+					float2 planet = RaySphere(p, lightDirection, _FraumaVCShell.x);
+					if (planet.x > 0.0 && planet.x <= planet.y)
+					{
+						return 1e4;
+					}
+					exitDistance = RaySphere(p, lightDirection, _FraumaVCShell.z).y;
+				}
+				float marchLength = min(max(exitDistance, 0.0), _FraumaVCPhase.w);
 				int steps = max((int)_FraumaVCMarch.y, 1);
 				float stepLength = marchLength / steps;
 				float sum = 0.0;
@@ -138,7 +182,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				for (int i = 0; i < steps; i++)
 				{
 					float3 s = p + lightDirection * ((i + 0.5) * stepLength);
-					sum += BaseDensity(mul((float3x3)_FraumaVCRotation, s), HeightFraction(s));
+					sum += BaseDensity(ToPattern(s), HeightFraction(s));
 				}
 				return sum * stepLength * _FraumaVCCover.z;
 			}
@@ -168,30 +212,41 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 					sceneDistance = 1e9;
 				}
 
-				// The part of the ray inside the shell, in front of the planet and the scene.
-				float2 top = RaySphere(origin, direction, _FraumaVCShell.z);
-				if (top.y <= 0.0 || top.x > top.y)
+				// The part of the ray inside the layer, in front of the planet and the scene.
+				float tStart;
+				float tEnd;
+				if (IsFlat())
 				{
-					return float4(0.0, 0.0, 0.0, 1.0);
+					float2 slab = RaySlab(origin, direction);
+					tStart = max(slab.x, 0.0);
+					tEnd = slab.y;
 				}
-				float tStart = max(top.x, 0.0);
-				float tEnd = top.y;
-				float2 base = RaySphere(origin, direction, _FraumaVCShell.y);
-				if (base.y > 0.0 && base.x <= base.y)
+				else
 				{
-					if (base.x <= 0.0)
+					float2 top = RaySphere(origin, direction, _FraumaVCShell.z);
+					if (top.y <= 0.0 || top.x > top.y)
 					{
-						tStart = max(tStart, base.y); // below the base: start where the ray leaves the inner sphere
+						return float4(0.0, 0.0, 0.0, 1.0);
 					}
-					else
+					tStart = max(top.x, 0.0);
+					tEnd = top.y;
+					float2 base = RaySphere(origin, direction, _FraumaVCShell.y);
+					if (base.y > 0.0 && base.x <= base.y)
 					{
-						tEnd = min(tEnd, base.x);     // above the base: stop at it (the far side lies behind the planet's limb)
+						if (base.x <= 0.0)
+						{
+							tStart = max(tStart, base.y); // below the base: start where the ray leaves the inner sphere
+						}
+						else
+						{
+							tEnd = min(tEnd, base.x);     // above the base: stop at it (the far side lies behind the planet's limb)
+						}
 					}
-				}
-				float2 planet = RaySphere(origin, direction, _FraumaVCShell.x);
-				if (planet.x > 0.0 && planet.x <= planet.y)
-				{
-					tEnd = min(tEnd, planet.x);       // sky seen through culled chunks below the horizon
+					float2 planet = RaySphere(origin, direction, _FraumaVCShell.x);
+					if (planet.x > 0.0 && planet.x <= planet.y)
+					{
+						tEnd = min(tEnd, planet.x);       // sky seen through culled chunks below the horizon
+					}
 				}
 				tEnd = min(tEnd, min(sceneDistance, _FraumaVCEvolve.w));
 				if (tEnd <= tStart)
@@ -222,8 +277,8 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 					float t = tStart + (i + jitter) * stepLength;
 					float3 p = origin + direction * t;
 					float h = HeightFraction(p);
-					float3 q = mul((float3x3)_FraumaVCRotation, p);
-					float density = BaseDensity(q, h);
+					float3 q = ToPattern(p);
+					float density = BaseDensity(q, h) * AreaMask(p);
 					if (density <= 0.0)
 					{
 						continue;

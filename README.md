@@ -5,7 +5,7 @@ URP advanced lighting library
 
 - `FakeVolumetric`: component that draws a Spot or Point light's volumetric fog, with an optional cookie and shadows on Spot lights. Press Bake in its inspector after changing the light.
 - `FakeFog`: component that fills a box with ground fog, optionally coloured by the Adaptive Probe Volume.
-- `VolumetricCloudsFeature`: URP renderer feature that ray marches clouds in a shell around a planet centred at the world origin, with wind, multiple scattering and quality tiers. See Volumetric clouds below.
+- `VolumetricCloudsFeature`: URP renderer feature that ray marches clouds in a shell around a planet centred at the world origin or in a flat layer over a map, with wind, multiple scattering and quality tiers. See Volumetric clouds below.
 - `Frauma/Lux/Refractive Glass`: lit glass shader that refracts the scene behind it.
 - `Simple Water`: water shader graph with its Depth Fade and Refracted UV subgraphs.
 - `FrostedGlass`: blurred glass shader graph. It still targets HDRP only, so it does not work in URP yet.
@@ -34,6 +34,8 @@ VolumetricClouds.Publish(this, values.WithQuality(3)); // 0 off, 1 low, 2 medium
 VolumetricClouds.Advance(Time.deltaTime); // every frame
 VolumetricClouds.Clear(this);             // in OnDisable
 ```
+
+For flat ground use `VolumetricCloudParams.FromFlat(settings, ambientTopLinear, ambientBottomLinear, groundHeight)` instead of `From`. If the camera looks down through the clouds at transparent objects, set the feature's Pass Event to After Rendering Transparents. Chain `.WithArea(rect, edgeFade)` to keep the clouds inside a map's edges.
 
 `CloudSettings` is serializable, so it can sit in your own config asset.
 

@@ -190,6 +190,17 @@
     wind heading is measured.</summary>
   </member>
 
+  <member name="VolumetricCloudParams.FromFlat">
+    <summary>Builds the shader values for a flat, horizontal cloud layer over a map or terrain instead of a shell around a
+    planet: <c>baseAltitude</c> is measured up from <paramref name="groundHeight"/> (world Y), and the wind moves the
+    pattern in a straight line at <c>windSpeed</c>. The layer has no edges; <c>fadeEnd</c> limits it.</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.WithArea">
+    <summary>Returns a copy whose flat layer only has clouds inside <paramref name="area"/> (world x and z), thinning out
+    over <paramref name="edgeFade"/> inside its edge. Without it the layer is endless. Ignored around a planet.</summary>
+  </member>
+
   <member name="VolumetricCloudParams.WithQuality">
     <summary>Returns a copy scaled for a volumetric cloud quality tier (0 Off, 1 Low, 2 Medium, 3 High).</summary>
   </member>
@@ -215,6 +226,12 @@
     shader samples the noise at world positions turned back by it.</summary>
   </member>
 
+  <member name="VolumetricClouds.WorldToPattern">
+    <summary>Takes a world position to the space the cloud noise is sampled in, for shaders that need the same clouds (such
+    as shadows on the ground). On a planet it undoes the wind's rotation; a flat layer undoes its drift and then tilts,
+    so the tiling noise does not visibly repeat.</summary>
+  </member>
+
   <member name="VolumetricClouds.Publish">
     <summary>Sets the current values; <paramref name="source"/> becomes the owner that may clear them. Keeps the wind
     state, so republishing does not make the clouds jump.</summary>
@@ -235,6 +252,11 @@
     <see cref="CloudNoise.CreateTexture"/>. Two Render Graph passes: a march at
     1/<c>downsample</c> resolution through the cloud shell (stopping at the planet sphere and the scene depth), and a
     full-resolution composite with a depth-aware upsample.</summary>
+  </member>
+
+  <member name="VolumetricCloudsFeature.PassEvent">
+    <summary>When the clouds are drawn; after the skybox by default. Use <c>AfterRenderingTransparents</c> when the camera
+    looks down through the clouds at transparent things (map borders, water), or those are drawn over them.</summary>
   </member>
 
   <member name="VolumetricCloudsPass">
