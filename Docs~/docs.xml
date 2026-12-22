@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="utf-8"?>
+<docs>
+
+  <member name="FakeVolumetric">
+    <summary>
+    Fakes the volumetric fog a Spot or Point light would light (URP has no volumetric fog): a hull
+    mesh in the light's shape, drawn with the <c>Frauma/Core/FakeVolumetric</c> shader, which works out
+    per pixel how much of the light scatters toward the camera along the view ray.
+    </summary>
+    <remarks>
+    <para><b>What is baked.</b> <see cref="FakeVolumetric.Bake"/> reads the light's type, range, outer
+    and inner spot angle, colour, intensity and colour temperature, plus <c>cookie</c> and
+    <c>shadows</c>, and builds the hull mesh and the shader values from them. It runs in
+    <c>OnEnable</c> and from the inspector's Bake button, so later changes to the light, the cookie or
+    the shadows toggle - including runtime ones such as a flicker - only show after the next bake.
+    The fog follows the light's position and rotation every frame and, like the light, ignores scale.
+    <c>density</c> and <c>samples</c> are read live. The mesh is <c>HideFlags.DontSave</c>, so nothing is written into the
+    scene. Other light types log a warning and draw nothing.</para>
+
+    <para><b>Brightness.</b> It is what HDRP's volumetrics gave for the same light in fog with
+    isotropic scattering of <c>density</c> per metre, which is fog albedo divided by mean free path. The
+    light colour is <c>color.linear * intensity</c> times the colour temperature. URP's punctual light
+    intensity is the radiometric intensity divided by pi (URP lights skip Lambert's 1/pi, and its
+    lightmapper multiplies them by pi), so the shader multiplies by pi to get the scattered radiance back.
+    The project's light intensities already have the old HDRP camera exposure folded in (see
+    <c>Docs/URP_Migration.md</c>), so the result is on screen as bright as under HDRP; it is still
+    multiplied by URP's <c>GetCurrentExposureMultiplier()</c>, which always returns 1 in URP 17.7. Falloff uses the windowed inverse square and smooth inner/outer spot angle shared by HDRP and
+    URP. There is no extinction, anisotropy or global fog on top, and scene geometry casts no shadow
+    into it; only the casters under Shadows do.</para>
+
+    <para><b>Density.</b> The DEMO conversion set <c>density</c> to the old HDRP fog's albedo divided
+    by its mean free path (0.0311 per metre) times the light's HDRP volumetric multiplier. Only
+    realtime and mixed lights got one: HDRP never rendered fully baked lights at runtime, so they never
+    lit its volumetric fog. A light that only existed to light the fog (HDRP's affect diffuse and affect
+    specular both off) has its Light component disabled; the fog still reads its settings, since the
+    bake ignores whether the Light is enabled. <c>LightFlicker</c> dips <c>density</c> at runtime.</para>
+
+    <para><b>Drawing.</b> <c>Graphics.RenderMesh</c> is issued per camera from
+    <c>RenderPipelineManager.beginCameraRendering</c>, which URP raises before culling so the draw is
+    picked up, into URP's transparent forward pass (<c>UniversalForward</c>). The scene depth comes
+    from <c>_CameraDepthTexture</c>, so the URP asset must have the depth texture on and the renderer
+    must copy depth after opaques, not after transparents. There is deliberately no
+    MeshRenderer: the light needs no extra components, and a static light cannot bake the hull into
+    lightmaps as an opaque occluder. Preview cameras are skipped.</para>
+
+    <para><b>Shader.</b> The hull is convex and drawn back faces only with <c>ZTest Always</c>, so every
+    pixel it covers is shaded exactly once, also with the camera inside it. The view ray is clipped
+    against the range sphere, the spot cone and the scene depth, and the light is integrated along what
+    is left with <c>samples</c> equiangular samples (8 to 64, 8 by default): the inverse-square term is integrated exactly (an atan), so the
+    samples only average the smooth range and angle falloffs and there is no banding near the light.
+    Distances are clamped at 1 cm like the pipelines' punctual lights. The spot hull's side is widened so its
+    polygon encloses the round cone, which keeps the edge of a hard-edged spot exact.</para>
+
+    <para><b>Cookie.</b> <c>cookie</c> is projected over a Spot light's cone the way a spot cookie is
+    projected: the texture's square circumscribes the outer cone's circle, with x along the light's
+    right and y along its up, and its RGB tints the light, so the same texture on the Light lines up
+    with the fog. It is sampled bilinear and clamped at mip 0. Point lights ignore it and
+    the bake logs a warning. A cookie puts sharp detail along the view ray that 8 samples cannot
+    resolve, so with one assigned the samples are offset by a per-pixel fraction of the sample spacing
+    from interleaved gradient noise, which trades banding for noise; use 16 or more samples with a
+    cookie. On a camera with URP Temporal Anti-aliasing the noise cycles through 8 frames
+    (<c>Time.frameCount % 8</c>, passed per draw since URP exposes no TAA frame index to shaders), so
+    TAA averages it into clean shafts; on other cameras the index stays 0 and the noise is a fixed
+    dither. The cookie path is the <c>_COOKIE</c>
+    keyword, set on the material at bake and declared <c>multi_compile_local_fragment</c>: a
+    <c>shader_feature</c> variant would be stripped from builds, since the only material that enables
+    it is created at runtime.</para>
+
+    <para><b>Shadows.</b> With <c>shadows</c> on, a Spot light renders its own shadow map from
+    <c>RenderPipelineManager.beginContextRendering</c>, before any camera renders: a 1024 square
+    single-channel half-float texture over the same square as the cookie, holding per texel the
+    distance to the nearest caster divided by the range. It is cleared to 1, then everything subscribed
+    to <see cref="FakeVolumetric.OnDrawShadowCasters"/> draws into it, and min blending keeps the
+    nearest caster, so there is no depth buffer. Each sample along the view ray point-samples the map
+    and only counts if it is no farther from the light than the caster there, so a caster leaves a
+    dark shaft behind it. Those shafts are thin detail along the view ray, like a cookie's, so shadows
+    turn on the same jitter; expect to need 32 or 64 samples before they read cleanly. The fog writes
+    no motion vectors, so TAA ghosts a little behind moving casters. Point lights ignore
+    <c>shadows</c> and the bake logs a warning. The path is the <c>_SHADOWS</c> keyword, declared
+    <c>multi_compile_local_fragment</c> for the same reason as <c>_COOKIE</c>.</para>
+
+    <para><b>Material.</b> Each component creates its own <c>HideFlags.DontSave</c> material from the
+    shader with <c>Shader.Find</c> in <c>OnEnable</c> and destroys it in <c>OnDisable</c>, so there is
+    nothing to assign. The shadow map and the caster material (from
+    <c>Frauma/Core/FakeVolumetricShadowCaster</c>) are made the same way, but only while shadows are
+    baked on. <c>Shader.Find</c> only finds shaders that are in the build, which is why both shaders
+    live in a <c>Resources</c> folder: nothing in a scene references them. Move them out of there and
+    the fog or its shadows disappear in builds while still working in the editor.</para>
+    </remarks>
+  </member>
+
+  <member name="FakeVolumetric.OnDrawShadowCasters">
+    <summary>
+    Raised for every shadowed <see cref="FakeVolumetric"/> while its shadow map is bound, before the
+    cameras render. Subscribers record their shadow casters into the command buffer with the material
+    they are given.
+    </summary>
+    <remarks>
+    Draw with pass 0 of that material, instanced or not, for example
+    <c>cmd.DrawMeshInstanced(mesh, 0, material, 0, matrices, count)</c>. The pass reads nothing but the
+    object-to-world matrix, so any mesh works and the caster's own material, skinning and vertex
+    animation are ignored. It runs after <c>LateUpdate</c>, so reading transforms gives this frame's
+    positions. Subscribe in <c>OnEnable</c> and unsubscribe in <c>OnDisable</c>. The field is reset on
+    entering and exiting Play mode, since domain reload is off.
+    </remarks>
+  </member>
+
+  <member name="FakeVolumetric.Bake">
+    <summary>
+    Rebuilds the hull mesh and the shader values from the light's current settings. Does nothing
+    while the component is disabled, since enabling it bakes anyway.
+    </summary>
+  </member>
+
+  <member name="FakeFog">
+    <summary>
+    An unlit ground fog filling this Transform's unit box (size it with the scale), densest at the
+    bottom face and thinning linearly to nothing at the top face, drawn with the
+    <c>Frauma/Core/FakeFog</c> shader. Not affected by realtime lights; <c>probeBlend</c> takes its
+    colour from the baked Adaptive Probe Volume instead.
+    </summary>
+    <remarks>
+    <para><b>Shader.</b> Same approach as <see cref="FakeVolumetric"/>: the box is drawn back faces
+    only with <c>ZTest Always</c>, and each view ray is clipped to the box (a slab test in object
+    space) and to the scene depth. The ray is taken into object space without renormalising its
+    direction, so distances along it stay in world units and <c>density</c> is extinction per world
+    metre at the bottom face. Because density is linear in height and height is linear along the ray,
+    the optical depth is exact as the segment length times the density at its midpoint, so there is no
+    sampling loop. The result is blended as <c>fog * (1 - T) + scene * T</c> with transmittance
+    <c>T = exp(-depth)</c>, leaving the destination alpha untouched.</para>
+
+    <para><b>Colour.</b> <c>color</c> is written straight into the camera colour as radiance, so it is
+    not lit by anything. The DEMO ground fog's colour is an estimate made when converting from HDRP's
+    lit Local Volumetric Fog: fog albedo times the mean of the old lightmaps times the old camera
+    exposure. Tune it by eye. The side faces are hard edges: the fog does not fade toward
+    them. A negative scale flips the box inside out and draws nothing useful.</para>
+
+    <para><b>Probe colour.</b> Above zero, <c>probeBlend</c> lerps the fog's colour from <c>color</c>
+    toward the L0 (average) lighting of the Adaptive Probe Volume where the fog is, which is what a
+    white surface lit by the probes would look like. The colour now changes along the ray, so this path
+    gives up the closed form and marches <c>PROBE_STEPS</c> (16) steps between the clipped ends,
+    sampling the colour and the height density at each, offset per pixel by interleaved gradient noise
+    to break up banding. With <c>probeBlend</c> at 0 the shader takes the analytic path above and the
+    result is unchanged.</para>
+
+    <para><b>Lighting texture.</b> An APV lookup is several dependent buffer reads plus a 3D texture
+    read, far too much to do 16 times per pixel in a box that fills the screen. Instead the
+    <c>FakeFogLighting</c> compute shader fills a 32×16×32 half-float 3D texture spanning the box with
+    the already blended colour, one APV lookup per texel, and the fog shader samples that texture
+    trilinearly. The probes only hold low-frequency lighting, so the coarse grid loses nothing visible.
+    The fill is queued into each camera's context in <c>beginCameraRendering</c>, before URP binds this
+    frame's APV data, so it reads the APV as the previous camera left it bound. Refilling every camera
+    keeps it right through cell streaming, rebakes, moving the box and inspector edits, at 16k lookups
+    a fill. On the very first frame rendered nothing is bound yet, so the fog can be wrong for that one frame. Texels outside
+    the volume, and every texel when APV is off, take <c>color</c>. Sky occlusion is not added, since
+    the ambient probe is per-draw data a compute shader does not get.</para>
+
+    <para><b>Setup.</b> The material and mesh are created in <c>OnEnable</c> as
+    <c>HideFlags.DontSave</c>, so there is nothing to assign and nothing is written into the scene. The
+    shader has to stay in a <c>Resources</c> folder for the same reason as
+    <see cref="FakeVolumetric"/>'s, and it needs the same depth texture setup.</para>
+    </remarks>
+  </member>
+
+</docs>
