@@ -76,12 +76,6 @@ namespace Frauma.Lux {
 			values.WindAxis = WindAxisAt(referenceUp, clouds.windAngleDegrees);
 			values.AngularSpeed = Mathf.Max(0f, clouds.windSpeed) / (inner + 0.5f * thickness);
 			if (values.Type == CloudType.Stylised) {
-				// Halfway between the poles the wind's circles run straight; nearer to one they are rings, and the clouds with them.
-				float tilt = Mathf.Clamp(clouds.stylised?.orbitTiltDegrees ?? 0f, 0f, 75f) * Mathf.Deg2Rad;
-				var up = referenceUp.sqrMagnitude > 1e-8f ? referenceUp.normalized : Vector3.up;
-				values.WindAxis = values.WindAxis * Mathf.Cos(tilt) + up * Mathf.Sin(tilt);
-				// The ring there is smaller, so it turns faster for the same wind.
-				values.AngularSpeed /= Mathf.Cos(tilt);
 				values.Stylised = StylisedCloudParams.From(clouds, ambientTopLinear, ambientBottomLinear, false, inner, planetRadius, values.WindAxis);
 			}
 			return values;
@@ -193,6 +187,7 @@ namespace Frauma.Lux {
 		static Vector3 evolveOffset;
 		static Vector3 drift;
 		static float churn;
+		static double elapsed;
 		static object owner;
 
 		public static bool Active => current.Enabled;
@@ -201,6 +196,9 @@ namespace Frauma.Lux {
 		public static Vector3 EvolveOffset => evolveOffset;
 		public static Vector3 Drift => drift;
 		public static float Churn => churn;
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.Elapsed"]/*'/>
+		public static double Elapsed => elapsed;
 
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.PatternToWorld"]/*'/>
 		public static Quaternion PatternToWorld => current.WindAxis.sqrMagnitude > 0.5f
@@ -227,6 +225,7 @@ namespace Frauma.Lux {
 			if (!current.Enabled || deltaTime <= 0f) {
 				return;
 			}
+			elapsed += deltaTime;
 			angle = Mathf.Repeat(angle + current.AngularSpeed * deltaTime, 2f * Mathf.PI);
 			drift += current.WindVelocity * deltaTime;
 			churn = Mathf.Repeat(churn + current.Stylised.ChurnSpeed * deltaTime, 1f);

@@ -17,6 +17,7 @@ namespace Frauma.Lux {
 			public static readonly int Along = Shader.PropertyToID("_FraumaSCAlong");
 			public static readonly int Up = Shader.PropertyToID("_FraumaSCUp");
 			public static readonly int Size = Shader.PropertyToID("_FraumaSCSize");
+			public static readonly int State = Shader.PropertyToID("_FraumaSCState");
 			public static readonly int Shapes = Shader.PropertyToID("_FraumaSCShapes");
 			public static readonly int Detail = Shader.PropertyToID("_FraumaSCDetail");
 			public static readonly int Box = Shader.PropertyToID("_FraumaSCBox");
@@ -76,6 +77,15 @@ namespace Frauma.Lux {
 				return;
 			}
 			field.Build(clouds.Stylised.Layout);
+			var cameraData = frameData.Get<UniversalCameraData>();
+			// Only the player's view: the clouds would never come to rest between it and the Scene view.
+			if (cameraData.cameraType == CameraType.Game && cameraData.renderType == CameraRenderType.Base && cameraData.targetTexture == null) {
+				var camera = cameraData.camera;
+				// Out to the corners of the picture.
+				float half = Mathf.Tan(0.5f * camera.fieldOfView * Mathf.Deg2Rad);
+				float viewAngle = Mathf.Atan(half * Mathf.Sqrt(1f + camera.aspect * camera.aspect));
+				field.Follow(cameraData.worldSpaceCameraPos, camera.transform.forward, viewAngle, VolumetricClouds.PatternToWorld, VolumetricClouds.Elapsed, clouds.Stylised);
+			}
 
 			using (var builder = renderGraph.AddRasterRenderPass<DrawData>("Frauma Stylised Clouds", out var data, profilingSampler)) {
 				data.Material = material;
@@ -83,7 +93,7 @@ namespace Frauma.Lux {
 				data.Field = field;
 				data.Shapes = shapes;
 				data.Clouds = clouds.Stylised;
-				data.Camera = frameData.Get<UniversalCameraData>().worldSpaceCameraPos;
+				data.Camera = cameraData.worldSpaceCameraPos;
 				data.PatternToWorld = VolumetricClouds.PatternToWorld;
 				data.Drift = VolumetricClouds.Drift;
 				data.Area = clouds.Area;
@@ -105,6 +115,7 @@ namespace Frauma.Lux {
 					d.Block.SetVectorArray(Ids.Along, d.Field.Along);
 					d.Block.SetVectorArray(Ids.Up, d.Field.Up);
 					d.Block.SetVectorArray(Ids.Size, d.Field.Size);
+					d.Block.SetVectorArray(Ids.State, d.Field.State);
 					d.Block.SetTexture(Ids.Shapes, d.Shapes.Shapes);
 					d.Block.SetTexture(Ids.Detail, d.Shapes.Detail);
 					d.Block.SetVector(Ids.Box, new Vector4(c.Box.x, c.Box.y, c.Box.z, d.Churn));

@@ -201,13 +201,13 @@
     of middling length or more).
     Lengths run from <c>minLength</c> to <c>maxLength</c> metres; <c>smallShare</c> above 1 makes short ones
     more common. <c>heightRatio</c> and <c>depthRatio</c> are shares of the length (changing them bakes the shapes again),
-    <c>altitudeSpread</c> (m) sets clouds at different heights, and they lie along the wind give or take
-    <c>headingSpreadDegrees</c>. Around a planet a cloud wraps the shell it lies on, and it lies in an arc along the circle the
-    wind carries it on; <c>curlDegrees</c> (0..65) is how much more than that circle it turns from end to end at most (at
-    least 40% of it; over flat ground, that much either way), and <c>longCurlDegrees</c> (0..65) the most a cloud of
-    <c>maxLength</c> turns, shorter ones in proportion up to 65. <c>orbitTiltDegrees</c> (0..75) tilts the axis the clouds
-    orbit about toward the reference point: at 0 that point is midway between the poles, where the circles run straight,
-    and higher values bring a pole nearer, so the clouds above it lie in rings. <c>farScale</c> (1..3) is how much larger
+    <c>altitudeSpread</c> (m) sets clouds at different heights. Over flat ground they lie along the wind, around a planet
+    level in the sky as the viewer sees it (<see cref="StylisedCloudField.Follow"/>), both give or take
+    <c>headingSpreadDegrees</c>. A cloud in sight never turns: one that comes to lean more than <c>levelSlackDegrees</c>
+    (5..90) further, as the viewer walks around it, dissolves and forms again level over <c>reformSeconds</c>. Around a
+    planet a cloud wraps the shell it lies on. <c>curlDegrees</c> (0..65) is how far its ends sink at most, as a turn from
+    end to end (at least 40% of it; over flat ground, that much either way), and <c>longCurlDegrees</c> (0..65) the most a
+    cloud of <c>maxLength</c> turns, shorter ones in proportion up to 65. <c>farScale</c> (1..3) is how much larger
     than its own size a cloud is drawn at <c>fadeEnd</c>, growing evenly from <c>fadeStart</c>. They never turn with the
     camera. Edges: <c>billowSize</c> (m) is the size of the tile of
     billows that frays them, whose largest lobes are a seventh of it, and <c>billowDepth</c> how deep they cut (share of the
@@ -232,7 +232,7 @@
 
   <member name="StylisedCloudParams.From">
     <summary>Builds the values. <paramref name="level"/> is the lowest base: a radius around a planet, a height over flat
-    ground. <paramref name="wind"/> is the axis the pattern turns about around a planet, the heading over flat ground.</summary>
+    ground. <paramref name="wind"/> is the heading over flat ground; around a planet it is not used.</summary>
   </member>
 
   <member name="StylisedCloudParams.WithQuality">
@@ -243,7 +243,8 @@
   <member name="StylisedCloud">
     <summary>One cloud in pattern space: the middle of its base, its axes and its size in metres; <c>Variant</c> is
     which baked shape it has and <c>Mirror</c> how that is mirrored: 1 along, 2 across, 3 both. <c>Curl</c>
-    is 1 / the radius (m) of the arc it lies in, bending away from <c>cross(Along, Up)</c> when positive.</summary>
+    is 1 / the radius (m) of the arc it lies in, bending away from <c>cross(Along, Up)</c> when positive. <c>Slant</c> is
+    how far (radians) it lies off the level or the wind.</summary>
   </member>
 
   <member name="StylisedCloudShapes">
@@ -273,8 +274,20 @@
     allocates only then.</summary>
   </member>
 
+  <member name="StylisedCloudField.Follow">
+    <summary>Lays the clouds around a planet level in the sky for a viewer at <paramref name="viewer"/> (world, planet at the
+    origin). Around a small planet every cloud is seen from nearly straight below, so perspective does not flatten it
+    and the way it lies is the way it looks: what is level from one place stands on end from another. Clouds never turn in sight.
+    They are laid anew while out of sight: past the horizon or the fade, or out of the picture (<paramref name="look"/> is
+    the view direction, <paramref name="viewAngle"/> the angle (radians) from there to a corner) for a few seconds. A
+    cloud therefore comes up level and stays so for anyone walking toward it. One the viewer walks around until it leans too
+    far dissolves and forms again, a few at a time; near the zenith any way will do. A jump, a new layout or
+    <paramref name="time"/> (s) running backward lays all of them at once. Call it for one camera only, each frame; it does
+    nothing over flat ground and does not allocate.</summary>
+  </member>
+
   <member name="StylisedCloudField.Gather">
-    <summary>Fills <c>Place</c>, <c>Along</c>, <c>Up</c> and <c>Size</c> with the clouds within the fade distance, farthest
+    <summary>Fills <c>Place</c>, <c>Along</c>, <c>Up</c>, <c>Size</c> and <c>State</c> (x how much of it has formed, 0..1) with the clouds within the fade distance, farthest
     first, and returns how many (at most <c>MaxDrawn</c>, the nearest). <paramref name="area"/> is centre x, z and half
     size x, z; a half size of 0 means everywhere. Clouds grow from their own size at <paramref name="fadeStart"/> to
     <paramref name="farScale"/> times that at <paramref name="fadeEnd"/>. Does not allocate.</summary>
@@ -347,6 +360,10 @@
   <member name="VolumetricClouds.Publish">
     <summary>Sets the current values; <paramref name="source"/> becomes the owner that may clear them. Keeps the wind
     state, so republishing does not make the clouds jump.</summary>
+  </member>
+
+  <member name="VolumetricClouds.Elapsed">
+    <summary>Seconds of cloud time so far, as summed by <c>Advance</c>.</summary>
   </member>
 
   <member name="VolumetricClouds.Advance">

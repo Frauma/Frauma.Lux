@@ -385,6 +385,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			float4 _FraumaSCAlong[SC_MAX_CLOUDS]; // xyz direction of its length, w half length
 			float4 _FraumaSCUp[SC_MAX_CLOUDS];    // xyz its up, w height
 			float4 _FraumaSCSize[SC_MAX_CLOUDS];  // x half depth, y opacity, z shape + SC_VARIANTS * mirrored (1 along, 2 across, 3 both), w 1 / radius of its sideways curl
+			float4 _FraumaSCState[SC_MAX_CLOUDS]; // x how much of it has formed, 0..1
 			float4 _FraumaSCPlanet;               // x planet radius, 0 over flat ground
 
 			struct CloudVaryings
@@ -395,7 +396,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				nointerpolation float4 along : TEXCOORD2;
 				nointerpolation float4 up : TEXCOORD3;
 				nointerpolation float4 size : TEXCOORD4; // x half depth, y opacity, z how much of the light the planet lets by, w shape + SC_VARIANTS * mirrored
-				nointerpolation float2 bend : TEXCOORD5; // 1 / radius: x down around the planet, y sideways
+				nointerpolation float3 bend : TEXCOORD5; // 1 / radius: x down around the planet, y sideways; z how much of it has formed
 			};
 
 			CloudVaryings VertCloud(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
@@ -406,7 +407,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				output.up = _FraumaSCUp[instanceID];
 				float4 size = _FraumaSCSize[instanceID];
 				output.size = float4(size.xy, 1.0, size.z);
-				output.bend = float2(_FraumaSCPlanet.x > 0.0 ? 1.0 / max(length(output.place.xyz), 1.0) : 0.0, size.w);
+				output.bend = float3(_FraumaSCPlanet.x > 0.0 ? 1.0 / max(length(output.place.xyz), 1.0) : 0.0, size.w, _FraumaSCState[instanceID].x);
 
 				// Two triangles on each of six faces; the winding does not matter, as nothing is culled.
 				uint face = vertexID / 6;
@@ -489,7 +490,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				}
 
 				float pixelAngle = 2.0 / (abs(UNITY_MATRIX_P._m11) * _FraumaVCDepthSize.y);
-				StylisedCloud cloud = SCMakeCloud(input.along.w, input.up.w, input.size.x, input.place.w, fmod(input.size.w, SC_VARIANTS), floor(input.size.w / SC_VARIANTS), input.bend.x, input.bend.y);
+				StylisedCloud cloud = SCMakeCloud(input.along.w, input.up.w, input.size.x, input.place.w, fmod(input.size.w, SC_VARIANTS), floor(input.size.w / SC_VARIANTS), input.bend.x, input.bend.y, input.bend.z);
 				float3 light = normalize(_MainLightPosition.xyz);
 				float3 lightLocal = float3(dot(light, along), dot(light, up), dot(light, across));
 				return SCTrace(cloud, origin, ray, limit, pixelAngle, lightLocal, _MainLightColor.rgb * input.size.z) * input.size.y;

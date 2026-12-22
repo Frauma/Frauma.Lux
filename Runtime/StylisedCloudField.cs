@@ -14,6 +14,7 @@ namespace Frauma.Lux {
 		public int Variant;
 		public int Mirror;
 		public float Curl;
+		public float Slant;
 	}
 
 	/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField"]/*'/>
@@ -25,11 +26,27 @@ namespace Frauma.Lux {
 		const int GapTries = 160;
 		const int ShapeTries = 12;
 		const int Heap = 0;
+		// 1 / tan of the angle around the planet at which most clouds are seen.
+		const float RingCurl = 0.6f;
 		const int Crescent = 3;
+		// Moving farther than this (as an angle around the planet) in one step is a jump, not a walk.
+		const float JumpDegrees = 12f;
+		// Near the zenith no way is level, so the slack widens to a quarter turn between these sines of the elevation (45 to 70 degrees).
+		const float StrictBelow = 0.707f;
+		const float FreeAbove = 0.94f;
+		// At most this many clouds dissolve and form again at a time.
+		const int MostReforming = 3;
+		const float UnseenSeconds = 3f;
 
 		StylisedCloudLayout layout;
 		StylisedCloud[] clouds = Array.Empty<StylisedCloud>();
 		bool built;
+		float[] formed = Array.Empty<float>();
+		bool[] dissolving = Array.Empty<bool>();
+		float[] unseen = Array.Empty<float>();
+		bool following;
+		double followedAt;
+		Vector3 followedFrom;
 		readonly float[] distances = new float[MaxDrawn];
 		readonly int[] order = new int[MaxDrawn];
 
@@ -37,6 +54,7 @@ namespace Frauma.Lux {
 		public readonly Vector4[] Along = new Vector4[MaxDrawn];
 		public readonly Vector4[] Up = new Vector4[MaxDrawn];
 		public readonly Vector4[] Size = new Vector4[MaxDrawn];
+		public readonly Vector4[] State = new Vector4[MaxDrawn];
 
 		public ReadOnlySpan<StylisedCloud> Clouds => clouds;
 
@@ -49,6 +67,11 @@ namespace Frauma.Lux {
 			built = true;
 			int count = Mathf.Clamp(wanted.Count, 0, MaxClouds);
 			clouds = new StylisedCloud[count];
+			formed = new float[count];
+			dissolving = new bool[count];
+			unseen = new float[count];
+			Array.Fill(formed, 1f);
+			following = false;
 			var random = new Hash((uint)wanted.Seed);
 			// Its own numbers, so that a cloud that changes shape moves no other.
 			var reshape = new Hash((uint)wanted.Seed + 7919u);
@@ -78,10 +101,113 @@ namespace Frauma.Lux {
 			}
 		}
 
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField.Follow"]/*'/>
+		public void Follow(Vector3 viewer, Vector3 look, float viewAngle, Quaternion patternToWorld, double time, in StylisedCloudParams p) {
+			if (layout.Flat || clouds.Length == 0 || viewer.sqrMagnitude < 1e-6f) {
+				return;
+			}
+			var worldToPattern = Quaternion.Inverse(patternToWorld);
+			viewer = worldToPattern * viewer;
+			look = worldToPattern * look;
+			var zenith = viewer.normalized;
+			float passed = (float)(time - followedAt);
+			bool settle = !following || passed < 0f || Vector3.Dot(zenith, followedFrom) < Mathf.Cos(JumpDegrees * Mathf.Deg2Rad);
+			following = true;
+			followedAt = time;
+			followedFrom = zenith;
+			// Half of it to dissolve, half to form.
+			float step = 2f * passed / Mathf.Max(0.1f, p.ReformSeconds);
+			float sight = SightAngle(viewer.magnitude, p.PlanetRadius, p.Base.w);
+			int reforming = 0;
+			for (int i = 0; i < clouds.Length; i++) {
+				reforming += formed[i] < 1f ? 1 : 0;
+			}
+			for (int i = 0; i < clouds.Length; i++) {
+				ref var cloud = ref clouds[i];
+				if (!Level(cloud, zenith, out var level)) {
+					continue;
+				}
+				var offset = cloud.Position - viewer;
+				float distance = offset.magnitude;
+				float scale = Scale(distance, p.March.z, p.Base.w, p.FarScale);
+				if (settle || IsHidden(cloud, zenith, scale, sight)) {
+					cloud.Along = level;
+					formed[i] = 1f;
+					dissolving[i] = false;
+					unseen[i] = 0f;
+					continue;
+				}
+				// End for end is as level, but upside down: that is only put right where nobody sees it.
+				float turned = Mathf.Acos(Mathf.Clamp(Vector3.Dot(cloud.Along, level), -1f, 1f)) * Mathf.Rad2Deg;
+				float slant = Mathf.Min(turned, 180f - turned);
+				float height = Vector3.Dot(offset, zenith) / Mathf.Max(1f, distance);
+				float slack = Mathf.Lerp(p.LevelSlack, 90f, Mathf.InverseLerp(StrictBelow, FreeAbove, height));
+				float wide = Mathf.Asin(Mathf.Clamp01(cloud.HalfLength * scale / Mathf.Max(1f, distance)));
+				bool seen = Vector3.Dot(look, offset) > distance * Mathf.Cos(Mathf.Min(Mathf.PI, viewAngle + wide));
+				unseen[i] = seen ? 0f : unseen[i] + passed;
+				if (unseen[i] > UnseenSeconds) {
+					// Nobody is looking: no need to dissolve.
+					if (turned > 0.5f * slack) {
+						cloud.Along = level;
+					}
+					formed[i] = 1f;
+					dissolving[i] = false;
+				}
+				else if (dissolving[i]) {
+					formed[i] = Mathf.Max(0f, formed[i] - step);
+					if (formed[i] <= 0f) {
+						cloud.Along = level;
+						dissolving[i] = false;
+					}
+				}
+				else if (formed[i] < 1f) {
+					formed[i] = Mathf.Min(1f, formed[i] + step);
+				}
+				else if (slant > slack && reforming < MostReforming) {
+					dissolving[i] = true;
+					reforming++;
+				}
+			}
+		}
+
+		// The way along which a cloud lies level in the sky seen from under `zenith`, give or take its own slant. False
+		// straight above or below, where every way is as good.
+		static bool Level(in StylisedCloud cloud, Vector3 zenith, out Vector3 along) {
+			along = Vector3.Cross(zenith, cloud.Up);
+			float length = along.magnitude;
+			if (length < 1e-3f) {
+				return false;
+			}
+			along = Slanted(along / length, cloud.Up, cloud.Slant);
+			return true;
+		}
+
+		static Vector3 Slanted(Vector3 heading, Vector3 up, float slant) => heading * Mathf.Cos(slant) + Vector3.Cross(up, heading) * Mathf.Sin(slant);
+
+		// How far around the planet anything can be seen: out to the fade's end along the line that skims the ground.
+		static float SightAngle(float viewer, float planet, float fadeEnd) {
+			const float hills = 3f * Mathf.Deg2Rad;
+			float ratio = Mathf.Min(1f, planet / Mathf.Max(1f, viewer));
+			float toHorizon = viewer * Mathf.Sqrt(1f - ratio * ratio);
+			return Mathf.Acos(ratio) + Mathf.Atan((fadeEnd - toHorizon) / Mathf.Max(1f, planet)) + hills;
+		}
+
+		// Whether all of a cloud is past that, wherever it is drawn.
+		bool IsHidden(in StylisedCloud cloud, Vector3 zenith, float scale, float sight) {
+			float turn = Mathf.Acos(Mathf.Clamp(Vector3.Dot(zenith, cloud.Up), -1f, 1f));
+			var toward = (zenith - cloud.Up * Vector3.Dot(zenith, cloud.Up)).normalized;
+			float along = Mathf.Abs(Vector3.Dot(toward, cloud.Along));
+			float bow = 0.5f * cloud.HalfLength * cloud.HalfLength * Mathf.Abs(cloud.Curl);
+			float reach = along * cloud.HalfLength + Mathf.Sqrt(Mathf.Max(0f, 1f - along * along)) * (cloud.HalfDepth + bow);
+			return turn - reach * scale / layout.Level > sight;
+		}
+
+		// The whole cloud grows with distance, so its arc gets wider too and it still turns as far from end to end.
+		static float Scale(float distance, float fadeStart, float fadeEnd, float farScale) => Mathf.Lerp(1f, farScale, Mathf.InverseLerp(fadeStart, Mathf.Max(fadeStart + 1f, fadeEnd), distance));
+
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField.Gather"]/*'/>
 		public int Gather(Vector3 camera, Quaternion patternToWorld, Vector3 drift, Vector4 area, float areaFade, float fadeEnd, float fadeStart = 0f, float farScale = 1f) {
 			int count = 0;
-			float growth = (farScale - 1f) / Mathf.Max(1f, fadeEnd - fadeStart);
 			for (int i = 0; i < clouds.Length; i++) {
 				ref readonly var cloud = ref clouds[i];
 				var position = WorldPosition(cloud, camera, patternToWorld, drift);
@@ -118,12 +244,12 @@ namespace Frauma.Lux {
 				var position = WorldPosition(cloud, camera, patternToWorld, drift);
 				var along = layout.Flat ? cloud.Along : patternToWorld * cloud.Along;
 				var up = layout.Flat ? cloud.Up : patternToWorld * cloud.Up;
-				// The whole cloud grows, so its arc gets wider too and it still turns as far from end to end.
-				float scale = 1f + growth * Mathf.Clamp(distances[n] - fadeStart, 0f, Mathf.Max(1f, fadeEnd - fadeStart));
+				float scale = Scale(distances[n], fadeStart, fadeEnd, farScale);
 				Place[n] = new Vector4(position.x, position.y, position.z, cloud.Seed);
 				Along[n] = new Vector4(along.x, along.y, along.z, cloud.HalfLength * scale);
 				Up[n] = new Vector4(up.x, up.y, up.z, cloud.Height * scale);
 				Size[n] = new Vector4(cloud.HalfDepth * scale, Mask(position, area, areaFade), cloud.Variant + StylisedCloudShapes.Variants * cloud.Mirror, cloud.Curl / scale);
+				State[n] = new Vector4(formed[order[n]], 0f, 0f, 0f);
 			}
 			return count;
 		}
@@ -161,15 +287,15 @@ namespace Frauma.Lux {
 				float ring = Mathf.Sqrt(Mathf.Max(0f, 1f - y * y));
 				cloud.Up = new Vector3(ring * Mathf.Cos(turn), y, ring * Mathf.Sin(turn));
 				cloud.Position = cloud.Up * level;
-				// The way the wind carries it: around the wind axis.
-				heading = Vector3.Cross(layout.Wind, cloud.Up);
+				// Until Follow lays it level for whoever is looking.
+				heading = Vector3.Cross(Vector3.up, cloud.Up);
 			}
 			if (heading.sqrMagnitude < 1e-6f) {
 				heading = Vector3.Cross(cloud.Up, Mathf.Abs(cloud.Up.x) < 0.9f ? Vector3.right : Vector3.forward);
 			}
 			heading = heading.normalized;
-			float angle = (2f * random.Next() - 1f) * layout.HeadingSpread * Mathf.Deg2Rad;
-			cloud.Along = heading * Mathf.Cos(angle) + Vector3.Cross(cloud.Up, heading) * Mathf.Sin(angle);
+			cloud.Slant = (2f * random.Next() - 1f) * layout.HeadingSpread * Mathf.Deg2Rad;
+			cloud.Along = Slanted(heading, cloud.Up, cloud.Slant);
 			cloud.Height = length * layout.HeightRatio * Mathf.Lerp(0.8f, 1.4f, random.Next());
 			cloud.HalfDepth = 0.5f * length * layout.DepthRatio * Mathf.Lerp(0.75f, 1.35f, random.Next());
 			// The heavy shapes come first: large clouds lean to those, small ones to the streaks and scraps.
@@ -181,14 +307,13 @@ namespace Frauma.Lux {
 			cloud.Variant = Mathf.Clamp((int)pick, 0, shapes - 1);
 			// Mirrored along (1), across (2) or both.
 			cloud.Mirror = (int)(random.Next() * 4f) & 3;
-			// Each lies in an arc. Around a planet it bends the way of the circle the wind carries it on, and always
-			// clearly more than that circle, which is nearly straight far from the poles.
+			// Each lies in an arc. Around a planet it starts from the ring of one height in the sky, which looks straight, and
+			// its ends always sink clearly below that: a domed top over a flatter base. Ends that rise look like boats.
 			float circle = 0f;
 			float extra = 2f * random.Next() - 1f;
 			if (!layout.Flat) {
-				float tilt = Vector3.Dot(layout.Wind.normalized, cloud.Up);
-				circle = tilt / (Mathf.Sqrt(Mathf.Max(1e-4f, 1f - tilt * tilt)) * level);
-				extra = (0.7f + 0.3f * extra) * (tilt < 0f ? -1f : 1f);
+				circle = RingCurl / level;
+				extra = -0.7f - 0.3f * extra;
 			}
 			// Long clouds bent like short ones look like bows.
 			float most = Mathf.Lerp(MaxCurl, layout.LongCurl, share) * Mathf.Deg2Rad / length;
@@ -255,7 +380,9 @@ namespace Frauma.Lux {
 				float x = Vector3.Dot(offset, cloud.Along) / (0.9f * (cloud.HalfLength + other.HalfLength));
 				float z = Vector3.Dot(offset, across) / (1.3f * (cloud.HalfDepth + other.HalfDepth));
 				float y = Vector3.Dot(offset, cloud.Up) / (cloud.HalfLength + other.HalfLength);
-				room = Mathf.Min(room, x * x + z * z + y * y);
+				// Around a planet they are laid another way for every place, so there must be room for all of them.
+				float whole = (layout.Flat ? 1f : 0.8f) * (cloud.HalfLength + other.HalfLength);
+				room = Mathf.Min(room, layout.Flat ? x * x + z * z + y * y : offset.sqrMagnitude / (whole * whole));
 				if (gap > 0f) {
 					float apart = cloud.HalfLength + other.HalfLength + gap;
 					room = Mathf.Min(room, offset.sqrMagnitude / (apart * apart));

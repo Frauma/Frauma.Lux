@@ -24,6 +24,9 @@ float4 _FraumaSCBase;   // rgb shade radiance facing down (linear), w fade end (
 float4 _FraumaSCLight;  // x width of the border between light and shade (x reach), y light through thin edges, z sunlight that glows through the shade, w halo
 float4 _FraumaSCMarch;  // x steps, y light steps, z fade start (m), w 1 / (fade end - fade start)
 
+// Deeper than the middle of any shape.
+#define SC_WEAR 0.3
+
 struct StylisedCloud
 {
 	float3 scale; // metres per unit of the shape's own space
@@ -33,6 +36,8 @@ struct StylisedCloud
 	float tile;   // 1 / size of the billows' tile (m)
 	float3 shift; // where in the billows this cloud sits
 	float dome;   // 1 / radius it bends down around, 0 for flat (1/m)
+	float worn;   // how much of its edge is gone while it forms or dissolves, in the shape's units
+	float formed; // 0 gone, 1 whole
 	float curl;   // 1 / radius it bends sideways around, toward -z when positive (1/m)
 };
 
@@ -64,9 +69,11 @@ void SCBounds(float halfLength, float height, float halfDepth, float dome, float
 	halfBox = 0.5 * (high - low);
 }
 
-StylisedCloud SCMakeCloud(float halfLength, float height, float halfDepth, float seed, float variant, float mirror, float dome, float curl)
+StylisedCloud SCMakeCloud(float halfLength, float height, float halfDepth, float seed, float variant, float mirror, float dome, float curl, float formed)
 {
 	StylisedCloud cloud;
+	cloud.formed = formed;
+	cloud.worn = SC_WEAR * (1.0 - formed);
 	cloud.scale = float3(halfLength, height / _FraumaSCBox.x, halfDepth / _FraumaSCBox.y);
 	cloud.least = min(cloud.scale.x, min(cloud.scale.y, cloud.scale.z)) * (1.0 - 0.8 * min(abs(curl) * halfDepth, 0.6));
 	cloud.flip = float3(fmod(mirror, 2.0) >= 1.0 ? -1.0 : 1.0, 1.0, mirror >= 2.0 ? -1.0 : 1.0);
@@ -123,7 +130,7 @@ float SCSmoothShape(StylisedCloud cloud, float3 own)
 	float3 uvw = unit / halfUnit * 0.5 + 0.5;
 	float beyond = length(max(abs(unit) - halfUnit, 0.0));
 	uvw.z = (clamp(uvw.z, _FraumaSCBox.z, 1.0 - _FraumaSCBox.z) + cloud.variant) / SC_VARIANTS;
-	return _FraumaSCShapes.SampleLevel(sampler_FraumaSC_Linear_Clamp, uvw, 0) + beyond;
+	return _FraumaSCShapes.SampleLevel(sampler_FraumaSC_Linear_Clamp, uvw, 0) + beyond + cloud.worn;
 }
 
 // x billows (1 in their middles), y slow noise.
@@ -154,8 +161,10 @@ float4 SCDistance(StylisedCloud cloud, float3 p)
 		return float4(min(d - 0.4 * cut, sure), 0.0, -2.0, d);
 	}
 	float2 fray = SCFray(cloud, p);
-	float wispy = smoothstep(1.0 - _FraumaSCEdge.w, 1.2 - _FraumaSCEdge.w, fray.y);
-	return float4(d + cut * (0.62 - fray.x), wispy, fray.y - 0.85 + _FraumaSCEdge.w, d);
+	// Coming apart, all of the edge turns to wisps.
+	float share = lerp(1.0, _FraumaSCEdge.w, saturate(cloud.formed * 1.4 - 0.4));
+	float wispy = smoothstep(1.0 - share, 1.2 - share, fray.y);
+	return float4(d + cut * (0.62 - fray.x), wispy, fray.y - 0.85 + share, d);
 }
 
 // How much cloud lies along a way from p, in the shape's units: samples spread out as they go.
@@ -272,7 +281,7 @@ float4 SCTrace(StylisedCloud cloud, float3 origin, float3 direction, float limit
 	// The sky brightens a little close around a cloud.
 	float near = saturate(1.0 - max(closest, 0.0) / (0.8 * SC_MARGIN * cloud.least));
 	float3 halo = _FraumaSCTop.rgb * (_FraumaSCLight.w * near * near * near);
-	return float4(color * coverage + halo * (1.0 - coverage), coverage) * fade;
+	return float4(color * coverage + halo * (cloud.formed * (1.0 - coverage)), coverage) * (fade * saturate(cloud.formed * 5.0));
 }
 
 #endif
