@@ -24,6 +24,7 @@ namespace Frauma.Lux {
 		private static readonly int ColorId = Shader.PropertyToID("_FakeVolumetricColor");
 		private static readonly int ShapeId = Shader.PropertyToID("_FakeVolumetricShape");
 		private static readonly int DensityId = Shader.PropertyToID("_FakeVolumetricDensity");
+		private static readonly int NearClipId = Shader.PropertyToID("_FakeVolumetricNearClip");
 		private static readonly int CookieId = Shader.PropertyToID("_FakeVolumetricCookie");
 		private static readonly int SampleCountId = Shader.PropertyToID("_FakeVolumetricSampleCount");
 		private static readonly int FrameIndexId = Shader.PropertyToID("_FakeVolumetricFrameIndex");
@@ -36,6 +37,7 @@ namespace Frauma.Lux {
 		public static System.Action<CommandBuffer, Material> OnDrawShadowCasters;
 
 		[Min(0f)] public float density = 0.03f;
+		[Min(0f)] public float nearClip;
 		public Texture2D cookie;
 		public FakeVolumetricSamples samples = FakeVolumetricSamples.Eight;
 		public bool shadows;
@@ -153,6 +155,7 @@ namespace Frauma.Lux {
 
 			transform.GetPositionAndRotation(out Vector3 position, out Quaternion rotation);
 			properties.SetFloat(DensityId, density);
+			properties.SetFloat(NearClipId, nearClip);
 			properties.SetFloat(SampleCountId, (int)samples);
 			bool temporal = camera.TryGetComponent(out UniversalAdditionalCameraData cameraData) && cameraData.antialiasing == AntialiasingMode.TemporalAntiAliasing;
 			properties.SetFloat(FrameIndexId, temporal ? Time.frameCount % 8 : 0);

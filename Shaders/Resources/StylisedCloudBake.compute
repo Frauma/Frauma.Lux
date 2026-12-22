@@ -1,0 +1,27 @@
+// Models the stylised clouds' shapes (StylisedCloudShapes.hlsl) into two volumes, once, for StylisedCloudShapes.cs.
+#pragma kernel BakeShapes
+#pragma kernel BakeDetail
+
+#include "../StylisedCloudShapes.hlsl"
+
+RWTexture3D<float> _Shapes;
+RWTexture3D<float2> _Detail;
+int4 _Cell;  // xyz one shape's cell in voxels, w which shape
+float4 _Box; // x height, y half depth, for a half length of 1
+
+[numthreads(4, 4, 4)]
+void BakeShapes(uint3 id : SV_DispatchThreadID)
+{
+	float3 halfBox = float3(1.0, 0.5 * _Box.x, _Box.y) + SC_MARGIN;
+	float3 p = ((id + 0.5) / _Cell.xyz * 2.0 - 1.0) * halfBox;
+	p.y += 0.5 * _Box.x;
+	_Shapes[uint3(id.xy, id.z + _Cell.z * _Cell.w)] = SCShape(p, _Cell.w, _Box.xy);
+}
+
+[numthreads(4, 4, 4)]
+void BakeDetail(uint3 id : SV_DispatchThreadID)
+{
+	uint width, height, depth;
+	_Detail.GetDimensions(width, height, depth);
+	_Detail[id] = SCDetail((id + 0.5) / float3(width, height, depth));
+}

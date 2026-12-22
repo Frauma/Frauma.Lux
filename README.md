@@ -3,7 +3,7 @@ URP advanced lighting library
 
 ## Contents
 
-- `FakeVolumetric`: component that draws a Spot or Point light's volumetric fog, with an optional cookie and shadows on Spot lights. Press Bake in its inspector after changing the light.
+- `FakeVolumetric`: component that draws a Spot or Point light's volumetric fog, with an optional cookie and shadows on Spot lights. Press Bake in its inspector after changing the light. For a lamp close to the camera, such as a headlamp, set Near Clip to a metre or two to take away its glare.
 - `FakeFog`: component that fills a box with ground fog, optionally coloured by the Adaptive Probe Volume.
 - `VolumetricCloudsFeature`: URP renderer feature that ray marches clouds in a shell around a planet centred at the world origin or in a flat layer over a map, with wind, multiple scattering and quality tiers. See Volumetric clouds below.
 - `Frauma/Lux/Refractive Glass`: lit glass shader that refracts the scene behind it.
@@ -38,6 +38,10 @@ VolumetricClouds.Clear(this);             // in OnDisable
 For flat ground use `VolumetricCloudParams.FromFlat(settings, ambientTopLinear, ambientBottomLinear, groundHeight)` instead of `From`. If the camera looks down through the clouds at transparent objects, set the feature's Pass Event to After Rendering Transparents. Chain `.WithArea(rect, edgeFade)` to keep the clouds inside a map's edges.
 
 `CloudSettings` is serializable, so it can sit in your own config asset.
+
+### Stylised clouds
+
+Set `CloudSettings.type` to `CloudType.Stylised` for single clouds painted like an anime sky instead: ragged, crisp edges with a few wispy stretches, a white sunlit band over flat blue shade, and tails that break into scraps, yet solid from below and from every side. The default stays `Volumetric`. Everything above works the same way (the noise volume is not needed; their shapes are modelled on the GPU the first time they are drawn, which needs compute shaders), and their own settings are in `CloudSettings.stylised`. Use `.WithBrightness(value)` to dim either type at night.
 
 ## Installation
 

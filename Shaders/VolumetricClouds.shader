@@ -7,6 +7,8 @@
 // multiple-scattering octaves after Hillaire 2016, dual-lobe Henyey-Greenstein, powder), the planet's shadow, and an
 // ambient gradient from ground bounce at the base to sky at the top. Writes in-scattered light (rgb) and transmittance
 // (a), faded out with distance. Pass 1 (Composite), at full resolution: depth-aware upsample, then colour * T + scatter.
+// Pass 2 (Stylised) is the other cloud type, drawn by StylisedCloudsPass instead of the first two: one box per cloud, far
+// to near, marched through a baked distance field at full resolution (StylisedClouds.hlsl).
 Shader "Hidden/Frauma/Lux/VolumetricClouds"
 {
 	SubShader
@@ -359,6 +361,138 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				}
 				float4 clouds = weightSum > 0.0 ? sum / weightSum : LOAD_TEXTURE2D(_FraumaVCTex, (uint2)clamp(base, 0.0, _FraumaVCTexSize.xy - 1.0));
 				return float4(clouds.rgb, saturate(clouds.a));
+			}
+			ENDHLSL
+		}
+
+		Pass
+		{
+			Name "Stylised"
+			// Premultiplied colour and coverage.
+			Blend One OneMinusSrcAlpha
+			ColorMask RGB
+
+			HLSLPROGRAM
+			#pragma target 3.5
+			#pragma vertex VertCloud
+			#pragma fragment FragCloud
+
+			#include "StylisedClouds.hlsl"
+
+			#define SC_MAX_CLOUDS 128
+
+			float4 _FraumaSCPlace[SC_MAX_CLOUDS]; // xyz middle of the base (world), w seed
+			float4 _FraumaSCAlong[SC_MAX_CLOUDS]; // xyz direction of its length, w half length
+			float4 _FraumaSCUp[SC_MAX_CLOUDS];    // xyz its up, w height
+			float4 _FraumaSCSize[SC_MAX_CLOUDS];  // x half depth, y opacity, z shape + SC_VARIANTS * mirrored (1 along, 2 across, 3 both), w 1 / radius of its sideways curl
+			float4 _FraumaSCPlanet;               // x planet radius, 0 over flat ground
+
+			struct CloudVaryings
+			{
+				float4 positionCS : SV_POSITION;
+				float3 positionWS : TEXCOORD0;
+				nointerpolation float4 place : TEXCOORD1;
+				nointerpolation float4 along : TEXCOORD2;
+				nointerpolation float4 up : TEXCOORD3;
+				nointerpolation float4 size : TEXCOORD4; // x half depth, y opacity, z how much of the light the planet lets by, w shape + SC_VARIANTS * mirrored
+				nointerpolation float2 bend : TEXCOORD5; // 1 / radius: x down around the planet, y sideways
+			};
+
+			CloudVaryings VertCloud(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+			{
+				CloudVaryings output;
+				output.place = _FraumaSCPlace[instanceID];
+				output.along = _FraumaSCAlong[instanceID];
+				output.up = _FraumaSCUp[instanceID];
+				float4 size = _FraumaSCSize[instanceID];
+				output.size = float4(size.xy, 1.0, size.z);
+				output.bend = float2(_FraumaSCPlanet.x > 0.0 ? 1.0 / max(length(output.place.xyz), 1.0) : 0.0, size.w);
+
+				// Two triangles on each of six faces; the winding does not matter, as nothing is culled.
+				uint face = vertexID / 6;
+				uint corner = vertexID % 6;
+				float2 quad = float2(corner == 1 || corner == 2 || corner == 4, corner == 2 || corner == 4 || corner == 5) * 2.0 - 1.0;
+				float side = (face & 1) ? 1.0 : -1.0;
+				float3 unit = face < 2 ? float3(side, quad) : (face < 4 ? float3(quad.x, side, quad.y) : float3(quad, side));
+				float3 centre, halfBox;
+				SCBounds(output.along.w, output.up.w, output.size.x, output.bend.x, output.bend.y, centre, halfBox);
+				float3 local = centre + unit * halfBox;
+				float3 across = cross(output.along.xyz, output.up.xyz);
+				output.positionWS = output.place.xyz + output.along.xyz * local.x + output.up.xyz * local.y + across * local.z;
+				output.positionCS = TransformWorldToHClip(output.positionWS);
+				// Clouds may lie past the far plane, which would cut them off; depth is only read from the texture here.
+			#if UNITY_REVERSED_Z
+				output.positionCS.z = max(output.positionCS.z, 0.0);
+			#else
+				output.positionCS.z = min(output.positionCS.z, output.positionCS.w);
+			#endif
+
+				if (_FraumaSCPlanet.x > 0.0)
+				{
+					float radius = max(length(output.place.xyz), _FraumaSCPlanet.x);
+					float ratio = _FraumaSCPlanet.x / radius;
+					float limb = -sqrt(saturate(1.0 - ratio * ratio));
+					output.size.z = smoothstep(limb - 0.05, limb + 0.1, dot(output.place.xyz / radius, _MainLightPosition.xyz));
+				}
+				return output;
+			}
+
+			float4 FragCloud(CloudVaryings input) : SV_Target
+			{
+				float3 along = input.along.xyz;
+				float3 up = input.up.xyz;
+				float3 across = cross(along, up);
+				float3 camera = _WorldSpaceCameraPos.xyz;
+				float3 toBox = input.positionWS - camera;
+				float boxDistance = length(toBox);
+				float3 direction = toBox / max(boxDistance, 1e-5);
+				float3 offset = camera - input.place.xyz;
+				float3 origin = float3(dot(offset, along), dot(offset, up), dot(offset, across));
+				float3 ray = float3(dot(direction, along), dot(direction, up), dot(direction, across));
+
+				// Each ray crosses the box twice: draw at the far side only, which is there even with the camera inside.
+				float3 centre, halfBox;
+				SCBounds(input.along.w, input.up.w, input.size.x, input.bend.x, input.bend.y, centre, halfBox);
+				float2 box = SCRayBox(origin - centre, ray, halfBox);
+				if (abs(boxDistance - box.x) < abs(boxDistance - box.y))
+				{
+					discard;
+				}
+
+				float limit = 1e9;
+				uint2 pixel = min((uint2)input.positionCS.xy, (uint2)_FraumaVCDepthSize.xy - 1);
+				float deviceDepth = LoadSceneDepth(pixel);
+			#if UNITY_REVERSED_Z
+				bool sky = deviceDepth <= 1e-7;
+			#else
+				bool sky = deviceDepth >= 1.0 - 1e-7;
+			#endif
+				if (!sky)
+				{
+					// Eye depth to distance along this ray.
+					limit = LinearEyeDepth(deviceDepth, _ZBufferParams) / max(dot(direction, -UNITY_MATRIX_V[2].xyz), 1e-3);
+				}
+				if (_FraumaSCPlanet.x > 0.0)
+				{
+					// Sky seen through gaps in the ground below the horizon.
+					float b = dot(camera, direction);
+					float c = dot(camera, camera) - _FraumaSCPlanet.x * _FraumaSCPlanet.x;
+					float discriminant = b * b - c;
+					if (discriminant >= 0.0 && b < 0.0 && c > 0.0)
+					{
+						limit = min(limit, -b - sqrt(discriminant));
+					}
+				}
+				if (max(box.x, 0.0) >= min(box.y, limit))
+				{
+					discard;
+				}
+
+				float pixelAngle = 2.0 / (abs(UNITY_MATRIX_P._m11) * _FraumaVCDepthSize.y);
+				StylisedCloud cloud = SCMakeCloud(input.along.w, input.up.w, input.size.x, input.place.w, fmod(input.size.w, SC_VARIANTS), floor(input.size.w / SC_VARIANTS), input.bend.x, input.bend.y);
+				float3 light = normalize(_MainLightPosition.xyz);
+				float3 lightLocal = float3(dot(light, along), dot(light, up), dot(light, across));
+				return SCTrace(cloud, origin, ray, limit, pixelAngle, lightLocal, _MainLightColor.rgb * input.size.z) * input.size.y;
 			}
 			ENDHLSL
 		}

@@ -14,7 +14,7 @@
     <c>OnEnable</c> and from the inspector's Bake button, so later changes to the light, the cookie or
     the shadows toggle - including runtime ones such as a flicker - only show after the next bake.
     The fog follows the light's position and rotation every frame and, like the light, ignores scale.
-    <c>density</c> and <c>samples</c> are read live. The mesh is <c>HideFlags.DontSave</c>, so nothing is written into the
+    <c>density</c>, <c>nearClip</c> and <c>samples</c> are read live. The mesh is <c>HideFlags.DontSave</c>, so nothing is written into the
     scene. Other light types log a warning and draw nothing.</para>
 
     <para><b>Brightness.</b> It is what HDRP's volumetrics gave for the same light in fog with
@@ -34,6 +34,12 @@
     lit its volumetric fog. A light that only existed to light the fog (HDRP's affect diffuse and affect
     specular both off) has its Light component disabled; the fog still reads its settings, since the
     bake ignores whether the Light is enabled. <c>LightFlicker</c> dips <c>density</c> at runtime.</para>
+
+    <para><b>Near clip.</b> <c>nearClip</c> leaves out the fog within that many metres of the camera (0 by
+    default: none). The fog a lamp lights is brightest right at the lamp, by one over the distance, so a
+    lamp on or beside the viewer's own head whites out the picture; leaving out the first metre or two
+    keeps the beam and takes away the glare. The cut is a sphere around the camera and the view rays
+    start on it, so it has no visible edge, and viewers farther away than that see the whole beam.</para>
 
     <para><b>Drawing.</b> <c>Graphics.RenderMesh</c> is issued per camera from
     <c>RenderPipelineManager.beginCameraRendering</c>, which URP raises before culling so the draw is
@@ -176,7 +182,108 @@
     Motion: the pattern rotates around the planet at <c>windSpeed</c> m/s (at mid-shell), heading
     <c>windAngleDegrees</c> at the reference point, and the detail drifts at
     <c>evolveSpeed</c> m/s so clouds churn. Clouds fade out between <c>fadeStart</c> and <c>fadeEnd</c> metres from the
-    camera. <c>steps</c> (8..128), <c>lightSteps</c> (1..16) and <c>downsample</c> (1..8) trade quality for cost.</summary>
+    camera. <c>steps</c> (8..128), <c>lightSteps</c> (1..16) and <c>downsample</c> (1..8) trade quality for cost.
+    <para><c>type</c> picks the look: <see cref="CloudType.Volumetric"/>, described above, or
+    <see cref="CloudType.Stylised"/>, set up in <c>stylised</c>. The stylised clouds share <c>enabled</c>,
+    <c>baseAltitude</c>, <c>coverage</c>, <c>albedo</c>, <c>sunScale</c>, <c>ambientScale</c>, the wind,
+    <c>evolveSpeed</c> and the fade, and ignore the rest.</para></summary>
+  </member>
+
+  <member name="CloudType">
+    <summary>The kind of clouds: <c>Volumetric</c> (the default) are soft and ray marched; <c>Stylised</c> are single clouds
+    painted like an anime sky, but solid: ragged, crisp edges with a few wispy stretches, a white sunlit band and a flat
+    blue shade, tails that break into scraps.</summary>
+  </member>
+
+  <member name="StylisedCloudSettings">
+    <summary>Settings of the stylised clouds. <c>spacing</c> is the mean distance (m) between clouds at a <c>coverage</c> of 1,
+    <c>smallGap</c> the clear distance (m) short clouds keep from the ends of any other, where there is room (none for clouds
+    of middling length or more).
+    Lengths run from <c>minLength</c> to <c>maxLength</c> metres; <c>smallShare</c> above 1 makes short ones
+    more common. <c>heightRatio</c> and <c>depthRatio</c> are shares of the length (changing them bakes the shapes again),
+    <c>altitudeSpread</c> (m) sets clouds at different heights, and they lie along the wind give or take
+    <c>headingSpreadDegrees</c>. Around a planet a cloud wraps the shell it lies on, and it lies in an arc along the circle the
+    wind carries it on; <c>curlDegrees</c> (0..65) is how much more than that circle it turns from end to end at most (at
+    least 40% of it; over flat ground, that much either way), and <c>longCurlDegrees</c> (0..65) the most a cloud of
+    <c>maxLength</c> turns, shorter ones in proportion up to 65. <c>orbitTiltDegrees</c> (0..75) tilts the axis the clouds
+    orbit about toward the reference point: at 0 that point is midway between the poles, where the circles run straight,
+    and higher values bring a pole nearer, so the clouds above it lie in rings. <c>farScale</c> (1..3) is how much larger
+    than its own size a cloud is drawn at <c>fadeEnd</c>, growing evenly from <c>fadeStart</c>. They never turn with the
+    camera. Edges: <c>billowSize</c> (m) is the size of the tile of
+    billows that frays them, whose largest lobes are a seventh of it, and <c>billowDepth</c> how deep they cut (share of the
+    tile); <c>wispShare</c> (0..1) of the edges are wispy, over <c>wispWidth</c> (share of the half length);
+    <c>edgePixels</c> is the width of the smoothed outline. Light: <c>sunTint</c>, <c>shadeTint</c> and <c>baseTint</c> colour
+    the sunlit band, the shade and its underside, <c>shadeBrightness</c> scales the ambient light in the shade,
+    <c>groundBounce</c> (0..1) mixes the bottom ambient colour into the base. <c>lightReach</c> (share of the half length) is
+    how much cloud sunlight gets through, so how broad the white band is, and <c>softness</c> the width of its border.
+    <c>edgeLight</c> is light through thin edges, strongest against the sun, <c>glow</c> sunlight everywhere in the shade and
+    <c>halo</c> the brighter sky close around a cloud. <c>steps</c> (12..160) and <c>lightSteps</c> (2..12) trade
+    quality for cost; <c>seed</c> lays out another sky.</summary>
+  </member>
+
+  <member name="StylisedCloudLayout">
+    <summary>What decides where the stylised clouds are and how large. While it stays equal the clouds are not laid out
+    again, so light and quality can change every frame.</summary>
+  </member>
+
+  <member name="StylisedCloudParams">
+    <summary>Stylised cloud values ready for the shader: clamped, colours in linear space.</summary>
+  </member>
+
+  <member name="StylisedCloudParams.From">
+    <summary>Builds the values. <paramref name="level"/> is the lowest base: a radius around a planet, a height over flat
+    ground. <paramref name="wind"/> is the axis the pattern turns about around a planet, the heading over flat ground.</summary>
+  </member>
+
+  <member name="StylisedCloudParams.WithQuality">
+    <summary>Returns a copy with fewer trace steps for the low (1) and medium (2) tiers. The picture stays at
+    full resolution, so edges are crisp at every tier.</summary>
+  </member>
+
+  <member name="StylisedCloud">
+    <summary>One cloud in pattern space: the middle of its base, its axes and its size in metres; <c>Variant</c> is
+    which baked shape it has and <c>Mirror</c> how that is mirrored: 1 along, 2 across, 3 both. <c>Curl</c>
+    is 1 / the radius (m) of the arc it lies in, bending away from <c>cross(Along, Up)</c> when positive.</summary>
+  </member>
+
+  <member name="StylisedCloudShapes">
+    <summary>The volumes the stylised clouds are drawn from, modelled on the GPU by
+    <c>Shaders/Resources/StylisedCloudBake.compute</c>: signed distances to twenty shapes, two of each of ten
+    families (half floats, 31 MB), heavy clouds first and scraps last, and a tiling volume of fine billows (8 MB). Nothing is stored in the project. The shapes are
+    in <c>Shaders/StylisedCloudShapes.hlsl</c>.</summary>
+  </member>
+
+  <member name="StylisedCloudShapes.Ensure">
+    <summary>Models the volumes if they are missing or <paramref name="box"/> (height and half depth of a shape whose half
+    length is 1) changed; about 70 ms on a desktop GPU. Returns false, after one warning, where compute shaders are missing.</summary>
+  </member>
+
+  <member name="StylisedCloudsPass.Setup">
+    <summary>Call before enqueueing. Returns false when there is nothing to draw with.</summary>
+  </member>
+
+  <member name="StylisedCloudField">
+    <summary>Lays out the stylised clouds and picks the ones to draw (plain C#, the same for a seed on every machine). They are
+    placed one by one with room between them, so there is no grid and no repeating texture. A flat layer is a square
+    tile larger than twice the fade distance, taken from its nearest copy, so it has no end and no visible repeat.</summary>
+  </member>
+
+  <member name="StylisedCloudField.Build">
+    <summary>Lays the clouds out if <paramref name="wanted"/> differs from the last layout. Takes a few milliseconds and
+    allocates only then.</summary>
+  </member>
+
+  <member name="StylisedCloudField.Gather">
+    <summary>Fills <c>Place</c>, <c>Along</c>, <c>Up</c> and <c>Size</c> with the clouds within the fade distance, farthest
+    first, and returns how many (at most <c>MaxDrawn</c>, the nearest). <paramref name="area"/> is centre x, z and half
+    size x, z; a half size of 0 means everywhere. Clouds grow from their own size at <paramref name="fadeStart"/> to
+    <paramref name="farScale"/> times that at <paramref name="fadeEnd"/>. Does not allocate.</summary>
+  </member>
+
+  <member name="StylisedCloudsPass">
+    <summary>Draws the stylised clouds with the third pass of <c>Shaders/VolumetricClouds.shader</c>: one box per cloud, far to
+    near, at full resolution, each pixel marching through the cloud's baked distances
+    (<c>Shaders/StylisedClouds.hlsl</c>). Not made for single-pass stereo.</summary>
   </member>
 
   <member name="VolumetricCloudParams">
@@ -203,6 +310,11 @@
 
   <member name="VolumetricCloudParams.WithQuality">
     <summary>Returns a copy scaled for a volumetric cloud quality tier (0 Off, 1 Low, 2 Medium, 3 High).</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.WithBrightness">
+    <summary>Returns a copy whose sun and ambient light are scaled by <paramref name="brightness"/>, for example to dim the
+    clouds against a dark night sky.</summary>
   </member>
 
   <member name="VolumetricCloudParams.WindDirectionAt">
@@ -251,7 +363,8 @@
     and scene-view cameras after the skybox. Assign <c>Shaders/VolumetricClouds.shader</c> and a noise volume from
     <see cref="CloudNoise.CreateTexture"/>. Two Render Graph passes: a march at
     1/<c>downsample</c> resolution through the cloud shell (stopping at the planet sphere and the scene depth), and a
-    full-resolution composite with a depth-aware upsample.</summary>
+    full-resolution composite with a depth-aware upsample. Clouds of the type <see cref="CloudType.Stylised"/> are drawn by
+    <see cref="StylisedCloudsPass"/> instead, with the same shader and without the noise.</summary>
   </member>
 
   <member name="VolumetricCloudsFeature.PassEvent">

@@ -7,6 +7,7 @@ namespace Frauma.Lux {
 	[Serializable]
 	public sealed class CloudSettings {
 		public bool enabled = true;
+		public CloudType type = CloudType.Volumetric;
 		public float baseAltitude = 50f;
 		public float thickness = 40f;
 		public float coverage = 0.5f;
@@ -32,6 +33,7 @@ namespace Frauma.Lux {
 		public int steps = 48;
 		public int lightSteps = 6;
 		public int downsample = 2;
+		public StylisedCloudSettings stylised = new StylisedCloudSettings();
 	}
 
 	/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams"]/*'/>
@@ -42,6 +44,7 @@ namespace Frauma.Lux {
 		public const int MaxDownsample = 8;
 
 		public bool Enabled;
+		public CloudType Type;
 		public bool Flat;
 		public Vector4 Shell;
 		public Vector4 Shape;
@@ -59,6 +62,7 @@ namespace Frauma.Lux {
 		public Vector3 WindVelocity;
 		public Vector3 EvolveVelocity;
 		public int Downsample;
+		public StylisedCloudParams Stylised;
 
 		public float DetailTile => Shape.y > 0f ? 1f / Shape.y : 0f;
 
@@ -71,6 +75,15 @@ namespace Frauma.Lux {
 			values.Shell = new Vector4(Mathf.Max(0f, planetRadius), inner, inner + thickness, 1f / thickness);
 			values.WindAxis = WindAxisAt(referenceUp, clouds.windAngleDegrees);
 			values.AngularSpeed = Mathf.Max(0f, clouds.windSpeed) / (inner + 0.5f * thickness);
+			if (values.Type == CloudType.Stylised) {
+				// Halfway between the poles the wind's circles run straight; nearer to one they are rings, and the clouds with them.
+				float tilt = Mathf.Clamp(clouds.stylised?.orbitTiltDegrees ?? 0f, 0f, 75f) * Mathf.Deg2Rad;
+				var up = referenceUp.sqrMagnitude > 1e-8f ? referenceUp.normalized : Vector3.up;
+				values.WindAxis = values.WindAxis * Mathf.Cos(tilt) + up * Mathf.Sin(tilt);
+				// The ring there is smaller, so it turns faster for the same wind.
+				values.AngularSpeed /= Mathf.Cos(tilt);
+				values.Stylised = StylisedCloudParams.From(clouds, ambientTopLinear, ambientBottomLinear, false, inner, planetRadius, values.WindAxis);
+			}
 			return values;
 		}
 
@@ -83,6 +96,9 @@ namespace Frauma.Lux {
 			// A planet radius of 0 tells the shader the layer is flat.
 			values.Shell = new Vector4(0f, bottom, bottom + thickness, 1f / thickness);
 			values.WindVelocity = WindDirectionAt(Vector3.up, clouds.windAngleDegrees) * Mathf.Max(0f, clouds.windSpeed);
+			if (values.Type == CloudType.Stylised) {
+				values.Stylised = StylisedCloudParams.From(clouds, ambientTopLinear, ambientBottomLinear, true, bottom, 0f, WindDirectionAt(Vector3.up, clouds.windAngleDegrees));
+			}
 			return values;
 		}
 
@@ -102,7 +118,8 @@ namespace Frauma.Lux {
 			float ambientScale = Mathf.Max(0f, clouds.ambientScale);
 			var windDirection = WindDirectionAt(referenceUp, clouds.windAngleDegrees);
 			return new VolumetricCloudParams {
-				Enabled = clouds.enabled && clouds.density > 0f && clouds.coverage > 0f,
+				Enabled = clouds.enabled && clouds.coverage > 0f && (clouds.density > 0f || clouds.type == CloudType.Stylised),
+				Type = clouds.type,
 				Shape = new Vector4(Frequency(clouds.shapeSize), Frequency(clouds.detailSize), Frequency(clouds.weatherSize), Mathf.Clamp01(clouds.detailErosion)),
 				Cover = new Vector4(Mathf.Clamp01(clouds.coverage), Mathf.Clamp01(clouds.weatherStrength), Mathf.Max(0f, clouds.density), Mathf.Clamp01(clouds.powder)),
 				Scatter = new Vector4(Mathf.Clamp01(albedo.r), Mathf.Clamp01(albedo.g), Mathf.Clamp01(albedo.b), Mathf.Max(0f, clouds.sunScale)),
@@ -119,6 +136,7 @@ namespace Frauma.Lux {
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.WithQuality"]/*'/>
 		public VolumetricCloudParams WithQuality(int quality) {
 			var copy = this;
+			copy.Stylised = copy.Stylised.WithQuality(quality);
 			switch (quality) {
 				case <= 0:
 					copy.Enabled = false;
@@ -134,6 +152,20 @@ namespace Frauma.Lux {
 					copy.March.y = Mathf.Clamp(Mathf.Min(copy.March.y, 4f), 1, MaxLightSteps);
 					break;
 			}
+			return copy;
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.WithBrightness"]/*'/>
+		public VolumetricCloudParams WithBrightness(float brightness) {
+			var copy = this;
+			float b = Mathf.Max(0f, brightness);
+			var light = new Vector4(b, b, b, 1f);
+			copy.Scatter.w *= b;
+			copy.AmbientTop *= b;
+			copy.AmbientBottom *= b;
+			copy.Stylised.Sun = Vector4.Scale(copy.Stylised.Sun, light);
+			copy.Stylised.Top = Vector4.Scale(copy.Stylised.Top, light);
+			copy.Stylised.Base = Vector4.Scale(copy.Stylised.Base, light);
 			return copy;
 		}
 
@@ -160,12 +192,15 @@ namespace Frauma.Lux {
 		static float angle;
 		static Vector3 evolveOffset;
 		static Vector3 drift;
+		static float churn;
 		static object owner;
 
 		public static bool Active => current.Enabled;
 		public static VolumetricCloudParams Current => current;
 		public static float Angle => angle;
 		public static Vector3 EvolveOffset => evolveOffset;
+		public static Vector3 Drift => drift;
+		public static float Churn => churn;
 
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.PatternToWorld"]/*'/>
 		public static Quaternion PatternToWorld => current.WindAxis.sqrMagnitude > 0.5f
@@ -194,6 +229,7 @@ namespace Frauma.Lux {
 			}
 			angle = Mathf.Repeat(angle + current.AngularSpeed * deltaTime, 2f * Mathf.PI);
 			drift += current.WindVelocity * deltaTime;
+			churn = Mathf.Repeat(churn + current.Stylised.ChurnSpeed * deltaTime, 1f);
 			float tile = current.DetailTile;
 			var next = evolveOffset + current.EvolveVelocity * deltaTime;
 			evolveOffset = tile > 0f

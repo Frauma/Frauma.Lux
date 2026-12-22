@@ -25,21 +25,31 @@ namespace Frauma.Lux {
 				if (pass != null) {
 					pass.renderPassEvent = value;
 				}
+				if (stylisedPass != null) {
+					stylisedPass.renderPassEvent = value;
+				}
 			}
 		}
 
 		Material material;
 		VolumetricCloudsPass pass;
+		StylisedCloudsPass stylisedPass;
 
 		public override void Create() {
+			stylisedPass?.Dispose();
 			// By default clouds are far: a fog pass that should lie over them must run after this event.
 			pass = new VolumetricCloudsPass {
+				renderPassEvent = passEvent
+			};
+			stylisedPass = new StylisedCloudsPass {
 				renderPassEvent = passEvent
 			};
 		}
 
 		public override void AddRenderPasses(ScriptableRenderer renderer, ref RenderingData renderingData) {
-			if (!VolumetricClouds.Active || pass == null || noise == null) {
+			bool stylised = VolumetricClouds.Current.Type == CloudType.Stylised;
+			// Only the volumetric clouds sample the noise.
+			if (!VolumetricClouds.Active || pass == null || (noise == null && !stylised)) {
 				return;
 			}
 			var cameraType = renderingData.cameraData.cameraType;
@@ -52,6 +62,15 @@ namespace Frauma.Lux {
 			if (!EnsureMaterial()) {
 				return;
 			}
+			if (stylised) {
+				if (!stylisedPass.Setup(material)) {
+					return;
+				}
+				stylisedPass.ConfigureInput(ScriptableRenderPassInput.Depth);
+				stylisedPass.requiresIntermediateTexture = true;
+				renderer.EnqueuePass(stylisedPass);
+				return;
+			}
 			pass.Setup(material, noise);
 			pass.ConfigureInput(ScriptableRenderPassInput.Depth);
 			pass.requiresIntermediateTexture = true;
@@ -59,6 +78,7 @@ namespace Frauma.Lux {
 		}
 
 		protected override void Dispose(bool disposing) {
+			stylisedPass?.Dispose();
 			CoreUtils.Destroy(material);
 			material = null;
 		}

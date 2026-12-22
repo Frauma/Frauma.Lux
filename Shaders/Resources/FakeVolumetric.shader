@@ -27,6 +27,7 @@ Shader "Frauma/Lux/FakeVolumetric" {
 				float4 _FakeVolumetricColor;
 				float4 _FakeVolumetricShape;
 				float _FakeVolumetricDensity;
+				float _FakeVolumetricNearClip;
 				float _FakeVolumetricSampleCount;
 				float _FakeVolumetricFrameIndex;
 			CBUFFER_END
@@ -122,7 +123,7 @@ Shader "Frauma/Lux/FakeVolumetric" {
 				float3 scenePosition = ComputeWorldSpacePosition(input.positionCS.xy / _ScaledScreenParams.xy, deviceDepth, UNITY_MATRIX_I_VP);
 
 				float2 segment = IntersectSphere(origin, direction, apex, range);
-				segment.x = max(segment.x, 0.0);
+				segment.x = max(segment.x, _FakeVolumetricNearClip);
 				segment.y = min(segment.y, dot(scenePosition - origin, direction));
 				if (_FakeVolumetricShape.z > 0.0) {
 					float2 cone = IntersectCone(origin, direction, apex, axis, _FakeVolumetricShape.y);
