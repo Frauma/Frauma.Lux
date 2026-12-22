@@ -162,4 +162,115 @@
     </remarks>
   </member>
 
+  <member name="CloudSettings">
+    <summary>Settings of the volumetric clouds, serializable so a project can keep them in its own config: a spherical shell from <c>baseAltitude</c> to
+    <c>baseAltitude + thickness</c> metres above the planet radius, around the world origin. <c>coverage</c> (0..1) is roughly the share of the
+    shell that is cloud; <c>weatherStrength</c> (0..1) varies it by up to that much either way over patches about
+    <c>weatherSize</c>/4 m across, so some skies are clear and some overcast. <c>density</c> is the extinction per metre
+    at full cloud density. <c>shapeSize</c> and <c>detailSize</c> are the tile sizes (m) of the shape and detail noise
+    (single clouds are about a quarter of <c>shapeSize</c>); <c>detailErosion</c> (0..1) is how far the detail eats into
+    the shapes. Light: <c>albedo</c>, a two-lobe Henyey-Greenstein phase (<c>forwardAnisotropy</c> gives the silver
+    lining toward the sun, <c>backAnisotropy</c> mixed in by <c>backWeight</c>), <c>sunScale</c> and
+    <c>ambientScale</c> (ambient runs from the bottom colour at the base to the top colour at the top),
+    <c>powder</c> (0..1, darker thin edges looking away from the sun) and <c>lightDistance</c> (m marched toward the sun).
+    Motion: the pattern rotates around the planet at <c>windSpeed</c> m/s (at mid-shell), heading
+    <c>windAngleDegrees</c> at the reference point, and the detail drifts at
+    <c>evolveSpeed</c> m/s so clouds churn. Clouds fade out between <c>fadeStart</c> and <c>fadeEnd</c> metres from the
+    camera. <c>steps</c> (8..128), <c>lightSteps</c> (1..16) and <c>downsample</c> (1..8) trade quality for cost.</summary>
+  </member>
+
+  <member name="VolumetricCloudParams">
+    <summary>Volumetric cloud values ready for the shader: clamped, sizes turned into frequencies, colours in linear
+    space, wind turned into a rotation axis and angular speed.</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.From">
+    <summary>Builds the shader values from the settings, the ambient radiance at the cloud top and base (linear), the
+    planet radius (0 disables the clouds: they need a sphere) and the up direction of the reference point, where the
+    wind heading is measured.</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.WithQuality">
+    <summary>Returns a copy scaled for a volumetric cloud quality tier (0 Off, 1 Low, 2 Medium, 3 High).</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.WindDirectionAt">
+    <summary>The wind's tangent direction at the reference point: heading <paramref name="windAngleDegrees"/> in the frame
+    that turns world up onto <paramref name="referenceUp"/> by the shortest rotation.</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.WindAxisAt">
+    <summary>The axis the cloud pattern turns about: up × wind direction at the reference point, so a positive turn carries
+    the clouds above that point downwind.</summary>
+  </member>
+
+  <member name="VolumetricClouds">
+    <summary>The volumetric cloud values the renderer feature reads, plus the wind state (rotation angle and detail
+    drift). The game calls <see cref="VolumetricClouds.Publish"/> with its values and
+    <see cref="VolumetricClouds.Advance"/> each frame; nothing is drawn until it does (so edit mode shows no clouds).</summary>
+  </member>
+
+  <member name="VolumetricClouds.PatternToWorld">
+    <summary>The rotation that carries the cloud pattern from where it started to where the wind has moved it; the
+    shader samples the noise at world positions turned back by it.</summary>
+  </member>
+
+  <member name="VolumetricClouds.Publish">
+    <summary>Sets the current values; <paramref name="source"/> becomes the owner that may clear them. Keeps the wind
+    state, so republishing does not make the clouds jump.</summary>
+  </member>
+
+  <member name="VolumetricClouds.Advance">
+    <summary>Turns the pattern by the angular speed and drifts the detail over <paramref name="deltaTime"/>. The angle
+    wraps at a full turn and the drift at the detail tile size, so neither loses float precision in long sessions.</summary>
+  </member>
+
+  <member name="VolumetricClouds.Clear">
+    <summary>Turns the clouds off if <paramref name="source"/> published the current values.</summary>
+  </member>
+
+  <member name="VolumetricCloudsFeature">
+    <summary>URP renderer feature that draws volumetric clouds for game
+    and scene-view cameras after the skybox. Assign <c>Shaders/VolumetricClouds.shader</c> and a noise volume from
+    <see cref="CloudNoise.CreateTexture"/>. Two Render Graph passes: a march at
+    1/<c>downsample</c> resolution through the cloud shell (stopping at the planet sphere and the scene depth), and a
+    full-resolution composite with a depth-aware upsample.</summary>
+  </member>
+
+  <member name="VolumetricCloudsPass">
+    <summary>The march and composite passes of <see cref="VolumetricCloudsFeature"/>. Skips the frame if the camera
+    target is the back buffer, the depth texture is missing or the clouds are off.</summary>
+  </member>
+
+  <member name="CloudNoise">
+    <summary>Builds the tiling 3D noise the volumetric clouds sample (plain C#, deterministic for a seed). Channels:
+    R Perlin-Worley (Perlin fbm pushed up inside Worley billows), G, B, A Worley fbm at base periods 4, 8 and 16 cells
+    per tile. Every channel is histogram-equalised, so a threshold at 1 - c keeps a share c of the volume and the
+    cloud <c>coverage</c> setting means what it says.</summary>
+  </member>
+
+  <member name="CloudNoise.Generate">
+    <summary>Returns <paramref name="size"/>³ RGBA8 texels (x fastest, then y, then z) for <c>Texture3D.SetPixelData</c>.
+    Runs across cores; about a second at 64³.</summary>
+  </member>
+
+  <member name="CloudNoise.CreateTexture">
+    <summary>A new linear RGBA8 volume of <see cref="CloudNoise.Generate"/>'s texels (repeat wrap, bilinear), ready for
+    <see cref="VolumetricCloudsFeature"/>. Slow, so save it as an asset instead of building it at runtime.</summary>
+  </member>
+
+  <member name="CloudNoise.Sample">
+    <summary>The four raw (not equalised) channels at texture coordinates (<paramref name="u"/>, <paramref name="v"/>,
+    <paramref name="w"/>), each tiling with period 1.</summary>
+  </member>
+
+  <member name="CloudNoise.Worley">
+    <summary>Inverted Worley F1 (1 at feature points, 0 at one cell or more away) over <paramref name="period"/> cells
+    per unit, one feature point per cell; tiles with period 1.</summary>
+  </member>
+
+  <member name="CloudNoise.Perlin">
+    <summary>Gradient noise (about -1..1) over <paramref name="period"/> lattice cells per unit; tiles with period 1.</summary>
+  </member>
+
 </docs>

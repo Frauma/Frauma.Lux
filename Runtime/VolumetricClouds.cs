@@ -1,0 +1,172 @@
+using System;
+using Unity.Scripting.LifecycleManagement;
+using UnityEngine;
+
+namespace Frauma.Lux {
+	/// <include file='../Docs~/docs.xml' path='docs/member[@name="CloudSettings"]/*'/>
+	[Serializable]
+	public sealed class CloudSettings {
+		public bool enabled = true;
+		public float baseAltitude = 50f;
+		public float thickness = 40f;
+		public float coverage = 0.5f;
+		public float weatherStrength = 0.12f;
+		public float density = 0.4f;
+		public float shapeSize = 220f;
+		public float detailSize = 35f;
+		public float detailErosion = 0.2f;
+		public float weatherSize = 1000f;
+		public string albedo = "#FFFFFF";
+		public float forwardAnisotropy = 0.7f;
+		public float backAnisotropy = -0.25f;
+		public float backWeight = 0.25f;
+		public float sunScale = 1f;
+		public float ambientScale = 1f;
+		public float powder = 0.5f;
+		public float windSpeed = 0.6f;
+		public float windAngleDegrees = 30f;
+		public float evolveSpeed = 0.1f;
+		public float fadeStart = 120f;
+		public float fadeEnd = 210f;
+		public float lightDistance = 40f;
+		public int steps = 48;
+		public int lightSteps = 6;
+		public int downsample = 2;
+	}
+
+	/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams"]/*'/>
+	public struct VolumetricCloudParams {
+		public const int MinSteps = 8;
+		public const int MaxSteps = 128;
+		public const int MaxLightSteps = 16;
+		public const int MaxDownsample = 8;
+
+		public bool Enabled;
+		public Vector4 Shell;
+		public Vector4 Shape;
+		public Vector4 Cover;
+		public Vector4 Scatter;
+		public Vector4 Phase;
+		public Vector4 AmbientTop;
+		public Vector4 AmbientBottom;
+		public Vector4 March;
+		public float FadeEnd;
+		public Vector3 WindAxis;
+		public float AngularSpeed;
+		public Vector3 EvolveVelocity;
+		public int Downsample;
+
+		public float DetailTile => Shape.y > 0f ? 1f / Shape.y : 0f;
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.From"]/*'/>
+		public static VolumetricCloudParams From(CloudSettings clouds, Color ambientTopLinear, Color ambientBottomLinear, float planetRadius, Vector3 referenceUp) {
+			float thickness = Mathf.Max(1f, clouds.thickness);
+			float inner = Mathf.Max(0f, planetRadius) + Mathf.Max(0f, clouds.baseAltitude);
+			float outer = inner + thickness;
+			float fadeStart = Mathf.Max(0f, clouds.fadeStart);
+			float fadeEnd = Mathf.Max(fadeStart + 1f, clouds.fadeEnd);
+			var albedo = (ColorUtility.TryParseHtmlString(clouds.albedo, out var parsed) ? parsed : Color.white).linear;
+			float ambientScale = Mathf.Max(0f, clouds.ambientScale);
+			var windDirection = WindDirectionAt(referenceUp, clouds.windAngleDegrees);
+			return new VolumetricCloudParams {
+				Enabled = clouds.enabled && planetRadius > 0f && clouds.density > 0f && clouds.coverage > 0f,
+				Shell = new Vector4(Mathf.Max(0f, planetRadius), inner, outer, 1f / thickness),
+				Shape = new Vector4(Frequency(clouds.shapeSize), Frequency(clouds.detailSize), Frequency(clouds.weatherSize), Mathf.Clamp01(clouds.detailErosion)),
+				Cover = new Vector4(Mathf.Clamp01(clouds.coverage), Mathf.Clamp01(clouds.weatherStrength), Mathf.Max(0f, clouds.density), Mathf.Clamp01(clouds.powder)),
+				Scatter = new Vector4(Mathf.Clamp01(albedo.r), Mathf.Clamp01(albedo.g), Mathf.Clamp01(albedo.b), Mathf.Max(0f, clouds.sunScale)),
+				Phase = new Vector4(Mathf.Clamp(clouds.forwardAnisotropy, -0.95f, 0.95f), Mathf.Clamp(clouds.backAnisotropy, -0.95f, 0.95f), Mathf.Clamp01(clouds.backWeight), Mathf.Max(0.1f, clouds.lightDistance)),
+				AmbientTop = (Vector4)(ambientTopLinear * ambientScale),
+				AmbientBottom = (Vector4)(ambientBottomLinear * ambientScale),
+				March = new Vector4(Mathf.Clamp(clouds.steps, MinSteps, MaxSteps), Mathf.Clamp(clouds.lightSteps, 1, MaxLightSteps), fadeStart, 1f / (fadeEnd - fadeStart)),
+				FadeEnd = fadeEnd,
+				WindAxis = WindAxisAt(referenceUp, clouds.windAngleDegrees),
+				AngularSpeed = Mathf.Max(0f, clouds.windSpeed) / (inner + 0.5f * thickness),
+				EvolveVelocity = windDirection * Mathf.Max(0f, clouds.evolveSpeed),
+				Downsample = Mathf.Clamp(clouds.downsample, 1, MaxDownsample)
+			};
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.WithQuality"]/*'/>
+		public VolumetricCloudParams WithQuality(int quality) {
+			var copy = this;
+			switch (quality) {
+				case <= 0:
+					copy.Enabled = false;
+					break;
+				case 1:
+					copy.Downsample = Mathf.Clamp(Mathf.Max(copy.Downsample, 4), 1, MaxDownsample);
+					copy.March.x = Mathf.Clamp(Mathf.Min(copy.March.x, 20f), MinSteps, MaxSteps);
+					copy.March.y = Mathf.Clamp(Mathf.Min(copy.March.y, 3f), 1, MaxLightSteps);
+					break;
+				case 2:
+					copy.Downsample = Mathf.Clamp(Mathf.Max(copy.Downsample, 3), 1, MaxDownsample);
+					copy.March.x = Mathf.Clamp(Mathf.Min(copy.March.x, 32f), MinSteps, MaxSteps);
+					copy.March.y = Mathf.Clamp(Mathf.Min(copy.March.y, 4f), 1, MaxLightSteps);
+					break;
+			}
+			return copy;
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.WindDirectionAt"]/*'/>
+		public static Vector3 WindDirectionAt(Vector3 referenceUp, float windAngleDegrees) {
+			var up = referenceUp.sqrMagnitude > 1e-8f ? referenceUp.normalized : Vector3.up;
+			float a = windAngleDegrees * Mathf.Deg2Rad;
+			return Quaternion.FromToRotation(Vector3.up, up) * new Vector3(Mathf.Sin(a), 0f, Mathf.Cos(a));
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.WindAxisAt"]/*'/>
+		public static Vector3 WindAxisAt(Vector3 referenceUp, float windAngleDegrees) {
+			var up = referenceUp.sqrMagnitude > 1e-8f ? referenceUp.normalized : Vector3.up;
+			return Vector3.Cross(up, WindDirectionAt(up, windAngleDegrees)).normalized;
+		}
+
+		static float Frequency(float size) => 1f / Mathf.Max(0.1f, size);
+	}
+
+	/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds"]/*'/>
+	[AutoStaticsCleanup]
+	public static partial class VolumetricClouds {
+		static VolumetricCloudParams current;
+		static float angle;
+		static Vector3 evolveOffset;
+		static object owner;
+
+		public static bool Active => current.Enabled;
+		public static VolumetricCloudParams Current => current;
+		public static float Angle => angle;
+		public static Vector3 EvolveOffset => evolveOffset;
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.PatternToWorld"]/*'/>
+		public static Quaternion PatternToWorld => current.WindAxis.sqrMagnitude > 0.5f
+			? Quaternion.AngleAxis(angle * Mathf.Rad2Deg, current.WindAxis)
+			: Quaternion.identity;
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.Publish"]/*'/>
+		public static void Publish(object source, VolumetricCloudParams values) {
+			owner = source;
+			current = values;
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.Advance"]/*'/>
+		public static void Advance(float deltaTime) {
+			if (!current.Enabled || deltaTime <= 0f) {
+				return;
+			}
+			angle = Mathf.Repeat(angle + current.AngularSpeed * deltaTime, 2f * Mathf.PI);
+			float tile = current.DetailTile;
+			var next = evolveOffset + current.EvolveVelocity * deltaTime;
+			evolveOffset = tile > 0f
+				? new Vector3(Mathf.Repeat(next.x, tile), Mathf.Repeat(next.y, tile), Mathf.Repeat(next.z, tile))
+				: next;
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricClouds.Clear"]/*'/>
+		public static void Clear(object source) {
+			if (owner != source) {
+				return;
+			}
+			owner = null;
+			current = default;
+		}
+	}
+}

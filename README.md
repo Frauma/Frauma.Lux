@@ -5,6 +5,7 @@ URP advanced lighting library
 
 - `FakeVolumetric`: component that draws a Spot or Point light's volumetric fog, with an optional cookie and shadows on Spot lights. Press Bake in its inspector after changing the light.
 - `FakeFog`: component that fills a box with ground fog, optionally coloured by the Adaptive Probe Volume.
+- `VolumetricCloudsFeature`: URP renderer feature that ray marches clouds in a shell around a planet centred at the world origin, with wind, multiple scattering and quality tiers. See Volumetric clouds below.
 - `Frauma/Lux/Refractive Glass`: lit glass shader that refracts the scene behind it.
 - `Simple Water`: water shader graph with its Depth Fade and Refracted UV subgraphs.
 - `FrostedGlass`: blurred glass shader graph. It still targets HDRP only, so it does not work in URP yet.
@@ -19,6 +20,22 @@ The full component docs are in `Docs~/docs.xml`.
 - Compute shader support for `FakeFog`.
 
 It has no dependencies outside Unity's own packages.
+
+## Volumetric clouds
+
+1. Save a noise volume once from an editor script: `AssetDatabase.CreateAsset(CloudNoise.CreateTexture(), "Assets/CloudNoise.asset")`.
+2. Add `VolumetricCloudsFeature` to the URP renderer and assign `Shaders/VolumetricClouds.shader` and the noise.
+3. Publish the values from your own component, then advance the wind each frame:
+
+```csharp
+var values = VolumetricCloudParams.From(settings, ambientTopLinear, ambientBottomLinear, planetRadius, referenceUp);
+VolumetricClouds.Publish(this, values.WithQuality(3)); // 0 off, 1 low, 2 medium, 3 high
+
+VolumetricClouds.Advance(Time.deltaTime); // every frame
+VolumetricClouds.Clear(this);             // in OnDisable
+```
+
+`CloudSettings` is serializable, so it can sit in your own config asset.
 
 ## Installation
 
