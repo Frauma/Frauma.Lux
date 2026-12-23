@@ -10,6 +10,7 @@
 // Pass 2 (Stylised) is the other cloud type, drawn by StylisedCloudsPass instead of the first two: one box per cloud, far
 // to near, marched through a baked distance field at full resolution (StylisedClouds.hlsl), into a picture of their own and
 // a mask of what they hide (CloudCover.hlsl), before the sky is drawn. Pass 3 (StylisedComposite) lays that over the camera's.
+// Pass 4 (StylisedShadow) throws the same clouds' shadows onto flat ground, into a map of an area seen from above (CloudShadow.hlsl).
 Shader "Hidden/Frauma/Lux/VolumetricClouds"
 {
 	SubShader
@@ -388,6 +389,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			float4 _FraumaSCSize[SC_MAX_CLOUDS];  // x half depth, y opacity, z shape + SC_VARIANTS * mirrored (1 along, 2 across, 3 both), w 1 / radius of its sideways curl
 			float4 _FraumaSCState[SC_MAX_CLOUDS]; // x how far it has morphed, 0 at rest, yz angles to the frames of its billows and of its old body, w how that was mirrored
 			float4 _FraumaSCPlanet;               // x planet radius, 0 over flat ground
+			float _FraumaSCOpacity;
 
 			struct CloudVaryings
 			{
@@ -505,8 +507,8 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				float3 lightLocal = float3(dot(light, along), dot(light, up), dot(light, across));
 				CloudTargets output;
 				float hides;
-				output.color = SCTrace(cloud, origin, ray, limit, pixelAngle, lightLocal, _MainLightColor.rgb * input.size.z, hides) * input.size.y;
-				output.cover = hides * input.size.y;
+				output.color = SCTrace(cloud, origin, ray, limit, pixelAngle, lightLocal, _MainLightColor.rgb * input.size.z, hides) * (input.size.y * _FraumaSCOpacity);
+				output.cover = hides * input.size.y * _FraumaSCOpacity;
 				return output;
 			}
 			ENDHLSL
@@ -528,6 +530,94 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			float4 FragStylisedComposite(Varyings input) : SV_Target
 			{
 				return LOAD_TEXTURE2D(_FraumaSCPicture, (uint2)input.positionCS.xy);
+			}
+			ENDHLSL
+		}
+
+		Pass
+		{
+			Name "StylisedShadow"
+			// Clouds one behind the other do not add up.
+			Blend One One
+			BlendOp Max
+
+			HLSLPROGRAM
+			#pragma target 3.5
+			#pragma vertex VertShadow
+			#pragma fragment FragShadow
+
+			#include "StylisedClouds.hlsl"
+			#include "CloudShadow.hlsl"
+
+			#define SC_MAX_CLOUDS 128
+
+			float4 _FraumaSCPlace[SC_MAX_CLOUDS]; // xyz middle of the base (world), w seed
+			float4 _FraumaSCAlong[SC_MAX_CLOUDS]; // xyz direction of its length, w half length
+			float4 _FraumaSCUp[SC_MAX_CLOUDS];    // xyz its up, w height
+			float4 _FraumaSCSize[SC_MAX_CLOUDS];  // x half depth, y opacity, z shape + SC_VARIANTS * mirrored (1 along, 2 across, 3 both), w 1 / radius of its sideways curl
+			float4 _FraumaSCShadowSun;     // xyz toward the sun, w height of the ground
+			float _FraumaSCShadowSoftness; // in half lengths
+
+			struct ShadowVaryings
+			{
+				float4 positionCS : SV_POSITION;
+				float2 ground : TEXCOORD0;
+				nointerpolation uint cloud : TEXCOORD1;
+			};
+
+			ShadowVaryings VertShadow(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
+			{
+				ShadowVaryings output;
+				float3 along = _FraumaSCAlong[instanceID].xyz;
+				float3 up = _FraumaSCUp[instanceID].xyz;
+				float3 across = cross(along, up);
+				uint face = vertexID / 6;
+				uint corner = vertexID % 6;
+				float2 quad = float2(corner == 1 || corner == 2 || corner == 4, corner == 2 || corner == 4 || corner == 5) * 2.0 - 1.0;
+				float side = (face & 1) ? 1.0 : -1.0;
+				float3 unit = face < 2 ? float3(side, quad) : (face < 4 ? float3(quad.x, side, quad.y) : float3(quad, side));
+				float3 normal = side * (face < 2 ? along : (face < 4 ? up : across));
+				float3 centre, halfBox;
+				SCBounds(_FraumaSCAlong[instanceID].w, _FraumaSCUp[instanceID].w, _FraumaSCSize[instanceID].x, 0.0, _FraumaSCSize[instanceID].w, centre, halfBox);
+				float3 local = centre + unit * halfBox;
+				float3 position = _FraumaSCPlace[instanceID].xyz + along * local.x + up * local.y + across * local.z;
+				float3 sun = _FraumaSCShadowSun.xyz;
+				output.ground = position.xz - sun.xz * ((position.y - _FraumaSCShadowSun.w) / sun.y);
+				output.cloud = instanceID;
+				float2 ndc = (output.ground - _FraumaCloudShadowRect.xy) / _FraumaCloudShadowRect.zw * 2.0 - 1.0;
+			#if UNITY_UV_STARTS_AT_TOP
+				ndc.y = -ndc.y;
+			#endif
+				// The faces toward the sun cover the box's shadow exactly once; the others vanish.
+				output.positionCS = dot(normal, sun) > 0.0 ? float4(ndc, 0.5, 1.0) : 0.0;
+				return output;
+			}
+
+			float4 FragShadow(ShadowVaryings input) : SV_Target
+			{
+				uint i = input.cloud;
+				float4 size = _FraumaSCSize[i];
+				float3 along = _FraumaSCAlong[i].xyz;
+				float3 up = _FraumaSCUp[i].xyz;
+				float3 across = cross(along, up);
+				float3 offset = float3(input.ground.x, _FraumaSCShadowSun.w, input.ground.y) - _FraumaSCPlace[i].xyz;
+				float3 sun = _FraumaSCShadowSun.xyz;
+				float3 origin = float3(dot(offset, along), dot(offset, up), dot(offset, across));
+				float3 ray = float3(dot(sun, along), dot(sun, up), dot(sun, across));
+				StylisedCloud cloud = SCMakeCloud(_FraumaSCAlong[i].w, _FraumaSCUp[i].w, size.x, _FraumaSCPlace[i].w, fmod(size.z, SC_VARIANTS), floor(size.z / SC_VARIANTS), 0.0, size.w, float2(1.0, 0.0), 0.0, float2(1.0, 0.0), 0.0);
+				float3 centre, halfBox;
+				SCBounds(_FraumaSCAlong[i].w, _FraumaSCUp[i].w, size.x, 0.0, size.w, centre, halfBox);
+				float2 box = SCRayBox(origin - centre, ray, halfBox);
+				// How deep into the cloud the ray gets is how dark its shadow is: soft at the edges without any blur.
+				const int samples = 14;
+				float deepest = 1.0;
+				[loop]
+				for (int n = 0; n < samples; n++)
+				{
+					deepest = min(deepest, SCBody(cloud, origin + ray * lerp(box.x, box.y, (n + 0.5) / samples)).x);
+				}
+				float soft = min(_FraumaSCShadowSoftness, SC_MARGIN);
+				return smoothstep(soft * 0.5, -soft * 0.5, deepest) * size.y;
 			}
 			ENDHLSL
 		}

@@ -218,7 +218,9 @@
     how much cloud sunlight gets through, so how broad the white band is, and <c>softness</c> the width of its border.
     <c>edgeLight</c> is light through thin edges, strongest against the sun, <c>glow</c> sunlight everywhere in the shade and
     <c>halo</c> the brighter sky close around a cloud. <c>steps</c> (12..160) and <c>lightSteps</c> (2..12) trade
-    quality for cost; <c>seed</c> lays out another sky.</summary>
+    quality for cost; <c>seed</c> lays out another sky. <c>maxDrawn</c> (up to 1024) is how many clouds are drawn at once, the
+    nearest: raise it for a camera that looks down on a whole map. <c>shadowSize</c> above 0 draws their shadows into a map that
+    many texels wide (<see cref="StylisedCloudShadowsPass"/>), with edges <c>shadowSoftness</c> half lengths wide.</summary>
   </member>
 
   <member name="StylisedCloudLayout">
@@ -233,6 +235,13 @@
   <member name="StylisedCloudParams.From">
     <summary>Builds the values. <paramref name="level"/> is the lowest base: a radius around a planet, a height over flat
     ground. <paramref name="wind"/> is the heading over flat ground; around a planet it is not used.</summary>
+  </member>
+
+  <member name="StylisedCloudParams.WithArea">
+    <summary>Returns a copy whose flat layer is one tile as large as <paramref name="area"/> (centre x, z and half size x, z):
+    every cloud is there once, and one that drifts out on one side comes back in on the other. Its layout no longer depends
+    on the fade, so that may change with the camera. <c>Share</c> (0..1) of the clouds are out, each coming and going at its own
+    share, and <c>Opacity</c> fades the whole picture but not the shadows; neither lays the clouds out again.</summary>
   </member>
 
   <member name="StylisedCloudParams.WithQuality">
@@ -293,7 +302,13 @@
     (radians) around its up to the frames of its billows, which never turn, and of the body it had, w how that was mirrored) with the clouds within the fade distance, farthest
     first, and returns how many (at most <c>MaxDrawn</c>, the nearest). <paramref name="area"/> is centre x, z and half
     size x, z; a half size of 0 means everywhere. Clouds grow from their own size at <paramref name="fadeStart"/> to
-    <paramref name="farScale"/> times that at <paramref name="fadeEnd"/>. Does not allocate.</summary>
+    <paramref name="farScale"/> times that at <paramref name="fadeEnd"/>. <paramref name="share"/> of them are out.
+    With a <paramref name="limit"/> above <c>MaxDrawn</c> the arrays hold the first batch: see <see cref="StylisedCloudField.Batch"/>.
+    Does not allocate.</summary>
+  </member>
+
+  <member name="StylisedCloudField.Batch">
+    <summary>Fills the arrays with the gathered clouds from <paramref name="start"/> on, at most <c>MaxDrawn</c>, and returns how many.</summary>
   </member>
 
   <member name="StylisedCloudField.Morphing">
@@ -312,6 +327,17 @@
     much of the sky the clouds hide, whatever their fade. A sky shader that includes <c>Shaders/CloudCover.hlsl</c> dims its
     stars by it; there is a cover only between this pass and the composite, so no camera sees another's. Not made for
     single-pass stereo.</summary>
+  </member>
+
+  <member name="StylisedCloudShadowsPass">
+    <summary>Draws the shadows of all stylised clouds in the area onto flat ground at the layer's ground height, before
+    anything else, into a map seen from above. Shaders read it with <c>FraumaCloudShadow(xz)</c> from
+    <c>Shaders/CloudShadow.hlsl</c>. Off unless <c>shadowSize</c> is above 0 and <see cref="VolumetricCloudParams.WithArea"/>
+    was used. The map stays as it was for cameras without clouds.</summary>
+  </member>
+
+  <member name="StylisedCloudShadowsPass.Setup">
+    <summary>Call before enqueueing. Returns false when there are no shadows to draw.</summary>
   </member>
 
   <member name="StylisedCloudsCompositePass">
@@ -343,6 +369,11 @@
   <member name="VolumetricCloudParams.WithArea">
     <summary>Returns a copy whose flat layer only has clouds inside <paramref name="area"/> (world x and z), thinning out
     over <paramref name="edgeFade"/> inside its edge. Without it the layer is endless. Ignored around a planet.</summary>
+  </member>
+
+  <member name="VolumetricCloudParams.WithFade">
+    <summary>Returns a copy that fades out between other distances from the camera. For stylised clouds in an area this does not
+    lay them out again.</summary>
   </member>
 
   <member name="VolumetricCloudParams.WithQuality">

@@ -51,8 +51,25 @@ namespace Frauma.Lux {
 		bool following;
 		double followedAt;
 		Vector3 followedFrom;
-		readonly float[] distances = new float[MaxDrawn];
-		readonly int[] order = new int[MaxDrawn];
+		// Negative, so that sorting them puts the farthest first.
+		readonly float[] distances = new float[MaxClouds];
+		readonly int[] order = new int[MaxClouds];
+		int gathered;
+		int skipped;
+		View view;
+
+		// What the last Gather was asked for, for the batches after the first.
+		struct View {
+			public Vector3 Camera;
+			public Quaternion PatternToWorld;
+			public Vector3 Drift;
+			public Vector4 Area;
+			public float AreaFade;
+			public float FadeStart;
+			public float FadeEnd;
+			public float FarScale;
+			public float Share;
+		}
 
 		public readonly Vector4[] Place = new Vector4[MaxDrawn];
 		public readonly Vector4[] Along = new Vector4[MaxDrawn];
@@ -218,68 +235,76 @@ namespace Frauma.Lux {
 		static float Scale(float distance, float fadeStart, float fadeEnd, float farScale) => Mathf.Lerp(1f, farScale, Mathf.InverseLerp(fadeStart, Mathf.Max(fadeStart + 1f, fadeEnd), distance));
 
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField.Gather"]/*'/>
-		public int Gather(Vector3 camera, Quaternion patternToWorld, Vector3 drift, Vector4 area, float areaFade, float fadeEnd, float fadeStart = 0f, float farScale = 1f) {
+		public int Gather(Vector3 camera, Quaternion patternToWorld, Vector3 drift, Vector4 area, float areaFade, float fadeEnd, float fadeStart = 0f, float farScale = 1f, float share = 1f, int limit = MaxDrawn) {
+			view = new View {
+				Camera = camera, PatternToWorld = patternToWorld, Drift = drift, Area = area, AreaFade = areaFade,
+				FadeStart = fadeStart, FadeEnd = fadeEnd, FarScale = farScale, Share = share
+			};
 			int count = 0;
 			for (int i = 0; i < clouds.Length; i++) {
 				ref readonly var cloud = ref clouds[i];
-				var position = WorldPosition(cloud, camera, patternToWorld, drift);
+				var position = WorldPosition(cloud, camera, patternToWorld, drift, area);
 				float distance = (position - camera).magnitude;
-				if (distance - cloud.HalfLength * farScale > fadeEnd || Mask(position, area, areaFade) <= 0f) {
+				if (distance - cloud.HalfLength * farScale > fadeEnd || Present(cloud, share) * Mask(position, area, areaFade) <= 0f) {
 					continue;
 				}
-				if (count == MaxDrawn && distance >= distances[0]) {
-					continue;
-				}
-				// Farthest first, so nearer clouds are drawn over them; when full, the farthest gives way.
-				int at;
-				if (count == MaxDrawn) {
-					at = 0;
-					while (at + 1 < count && distances[at + 1] > distance) {
-						distances[at] = distances[at + 1];
-						order[at] = order[at + 1];
-						at++;
-					}
-				}
-				else {
-					at = count++;
-					while (at > 0 && distances[at - 1] < distance) {
-						distances[at] = distances[at - 1];
-						order[at] = order[at - 1];
-						at--;
-					}
-				}
-				distances[at] = distance;
-				order[at] = i;
+				distances[count] = -distance;
+				order[count++] = i;
 			}
+			Array.Sort(distances, order, 0, count);
+			// When there are too many, the farthest give way.
+			gathered = Mathf.Min(count, limit);
+			skipped = count - gathered;
+			Batch(0);
+			return gathered;
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField.Batch"]/*'/>
+		public int Batch(int start) {
+			int count = Mathf.Clamp(gathered - start, 0, MaxDrawn);
 			for (int n = 0; n < count; n++) {
-				ref readonly var cloud = ref clouds[order[n]];
-				var position = WorldPosition(cloud, camera, patternToWorld, drift);
+				int at = skipped + start + n;
+				int i = order[at];
+				ref readonly var cloud = ref clouds[i];
+				var patternToWorld = view.PatternToWorld;
+				var position = WorldPosition(cloud, view.Camera, patternToWorld, view.Drift, view.Area);
 				var along = layout.Flat ? cloud.Along : patternToWorld * cloud.Along;
 				var up = layout.Flat ? cloud.Up : patternToWorld * cloud.Up;
-				float scale = Scale(distances[n], fadeStart, fadeEnd, farScale);
+				float scale = Scale(-distances[at], view.FadeStart, view.FadeEnd, view.FarScale);
 				Place[n] = new Vector4(position.x, position.y, position.z, cloud.Seed);
 				Along[n] = new Vector4(along.x, along.y, along.z, cloud.HalfLength * scale);
 				Up[n] = new Vector4(up.x, up.y, up.z, cloud.Height * scale);
-				Size[n] = new Vector4(cloud.HalfDepth * scale, Mask(position, area, areaFade), cloud.Variant + StylisedCloudShapes.Variants * cloud.Mirror, cloud.Curl / scale);
-				float grown = morph[order[n]];
-				State[n] = new Vector4(grown, Turn(cloud, still[order[n]]), grown > 0f ? Turn(cloud, past[order[n]]) : 0f, pastMirror[order[n]]);
+				Size[n] = new Vector4(cloud.HalfDepth * scale, Present(cloud, view.Share) * Mask(position, view.Area, view.AreaFade), cloud.Variant + StylisedCloudShapes.Variants * cloud.Mirror, cloud.Curl / scale);
+				float grown = morph[i];
+				State[n] = new Vector4(grown, Turn(cloud, still[i]), grown > 0f ? Turn(cloud, past[i]) : 0f, pastMirror[i]);
 			}
 			return count;
+		}
+
+		// 0..1: clouds come and go one by one as the share changes, each at its own.
+		static float Present(in StylisedCloud cloud, float share) {
+			const float band = 0.08f;
+			return Mathf.Clamp01((share * (1f + band) - Mathf.Repeat(cloud.Seed * 7.31f, 1f)) / band);
 		}
 
 		// The angle (radians) from a cloud's heading around its up to another, as SCTurn in StylisedClouds.hlsl takes it.
 		static float Turn(in StylisedCloud cloud, Vector3 other) => Mathf.Atan2(Vector3.Dot(Vector3.Cross(cloud.Along, cloud.Up), other), Vector3.Dot(cloud.Along, other));
 
-		Vector3 WorldPosition(in StylisedCloud cloud, Vector3 camera, Quaternion patternToWorld, Vector3 drift) {
+		Vector3 WorldPosition(in StylisedCloud cloud, Vector3 camera, Quaternion patternToWorld, Vector3 drift, Vector4 area) {
 			if (!layout.Flat) {
 				return patternToWorld * cloud.Position;
 			}
-			float x = Wrap(cloud.Position.x + drift.x - camera.x), z = Wrap(cloud.Position.z + drift.z - camera.z);
-			return new Vector3(camera.x + x, cloud.Position.y, camera.z + z);
+			// Inside an area what drifts out on one side comes back in on the other, both out of sight.
+			var middle = area.z > 0f ? new Vector2(area.x, area.y) : new Vector2(camera.x, camera.z);
+			return new Vector3(middle.x + WrapX(cloud.Position.x + drift.x - middle.x), cloud.Position.y, middle.y + WrapZ(cloud.Position.z + drift.z - middle.y));
 		}
 
 		// To the copy nearest to zero.
-		float Wrap(float offset) => offset - layout.Tile * Mathf.Floor(offset / layout.Tile + 0.5f);
+		float WrapX(float offset) => offset - layout.Tile * Mathf.Floor(offset / layout.Tile + 0.5f);
+
+		float WrapZ(float offset) => offset - TileZ * Mathf.Floor(offset / TileZ + 0.5f);
+
+		float TileZ => layout.TileZ > 0f ? layout.TileZ : layout.Tile;
 
 		static float Mask(Vector3 position, Vector4 area, float fade) {
 			if (area.z <= 0f) {
@@ -294,7 +319,7 @@ namespace Frauma.Lux {
 			float level = layout.Level + layout.Spread * random.Next();
 			Vector3 heading;
 			if (layout.Flat) {
-				cloud.Position = new Vector3((random.Next() - 0.5f) * layout.Tile, level, (random.Next() - 0.5f) * layout.Tile);
+				cloud.Position = new Vector3((random.Next() - 0.5f) * layout.Tile, level, (random.Next() - 0.5f) * TileZ);
 				cloud.Up = Vector3.up;
 				heading = layout.Wind;
 			}
@@ -343,7 +368,7 @@ namespace Frauma.Lux {
 			const int shapes = StylisedCloudShapes.Variants;
 			float share = Mathf.InverseLerp(layout.MinLength, Mathf.Max(layout.MinLength + 1f, layout.MaxLength), 2f * cloud.HalfLength);
 			bool isLong = share > 0.4f;
-			float area = layout.Flat ? layout.Tile * layout.Tile : 4f * Mathf.PI * layout.Level * layout.Level;
+			float area = layout.Flat ? layout.Tile * TileZ : 4f * Mathf.PI * layout.Level * layout.Level;
 			// Twice the mean distance between clouds.
 			float near = 4f * area / Mathf.Max(1, clouds.Length);
 			float middle = (1f - Mathf.Pow(share, 1f / Mathf.Max(0.1f, layout.SmallShare))) * shapes;
@@ -374,8 +399,8 @@ namespace Frauma.Lux {
 				}
 				var offset = other.Position - cloud.Position;
 				if (layout.Flat) {
-					offset.x = Wrap(offset.x);
-					offset.z = Wrap(offset.z);
+					offset.x = WrapX(offset.x);
+					offset.z = WrapZ(offset.z);
 				}
 				nearest = Mathf.Min(nearest, offset.sqrMagnitude);
 			}
@@ -390,8 +415,8 @@ namespace Frauma.Lux {
 				ref readonly var other = ref clouds[i];
 				var offset = other.Position - cloud.Position;
 				if (layout.Flat) {
-					offset.x = Wrap(offset.x);
-					offset.z = Wrap(offset.z);
+					offset.x = WrapX(offset.x);
+					offset.z = WrapZ(offset.z);
 				}
 				float x = Vector3.Dot(offset, cloud.Along) / (0.9f * (cloud.HalfLength + other.HalfLength));
 				float z = Vector3.Dot(offset, across) / (1.3f * (cloud.HalfDepth + other.HalfDepth));

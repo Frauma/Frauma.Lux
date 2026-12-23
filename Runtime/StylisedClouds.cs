@@ -42,6 +42,9 @@ namespace Frauma.Lux {
 		public float halo = 0.1f;
 		public int steps = 96;
 		public int lightSteps = 6;
+		public int maxDrawn = StylisedCloudField.MaxDrawn;
+		public int shadowSize = 0;
+		public float shadowSoftness = 0.12f;
 		public int seed = 7;
 	}
 
@@ -51,6 +54,7 @@ namespace Frauma.Lux {
 		public float Level;
 		public float Spread;
 		public float Tile;
+		public float TileZ;
 		public int Count;
 		public float MinLength;
 		public float MaxLength;
@@ -65,7 +69,7 @@ namespace Frauma.Lux {
 		public int Seed;
 
 		public bool Equals(StylisedCloudLayout other) {
-			return Flat == other.Flat && Level == other.Level && Spread == other.Spread && Tile == other.Tile && Count == other.Count
+			return Flat == other.Flat && Level == other.Level && Spread == other.Spread && Tile == other.Tile && TileZ == other.TileZ && Count == other.Count
 				&& MinLength == other.MinLength && MaxLength == other.MaxLength && SmallShare == other.SmallShare && HeightRatio == other.HeightRatio
 				&& DepthRatio == other.DepthRatio && HeadingSpread == other.HeadingSpread && Curl == other.Curl && LongCurl == other.LongCurl && SmallGap == other.SmallGap && Wind.Equals(other.Wind) && Seed == other.Seed;
 		}
@@ -82,6 +86,12 @@ namespace Frauma.Lux {
 		public const int MaxLightSteps = 12;
 
 		public StylisedCloudLayout Layout;
+		public float Density;
+		public float Share;
+		public float Opacity;
+		public int MaxDrawn;
+		public int ShadowSize;
+		public float ShadowSoftness;
 		public float PlanetRadius;
 		public float ChurnSpeed;
 		public float FarScale;
@@ -109,6 +119,7 @@ namespace Frauma.Lux {
 			float tile = flat ? 2f * fadeEnd + maxLength * farScale : 0f;
 			float middle = level + 0.5f * spread;
 			float area = flat ? tile * tile : 4f * Mathf.PI * middle * middle;
+			float density = Mathf.Clamp01(clouds.coverage) / (spacing * spacing);
 			float heightRatio = Mathf.Clamp(s.heightRatio, 0.05f, 1f);
 			float depthRatio = Mathf.Clamp(s.depthRatio, 0.05f, 1f);
 			float billowSize = Mathf.Max(1f, s.billowSize);
@@ -127,7 +138,7 @@ namespace Frauma.Lux {
 					Level = level,
 					Spread = spread,
 					Tile = tile,
-					Count = Mathf.Clamp(Mathf.RoundToInt(Mathf.Clamp01(clouds.coverage) * area / (spacing * spacing)), 0, StylisedCloudField.MaxClouds),
+					Count = Mathf.Clamp(Mathf.RoundToInt(density * area), 0, StylisedCloudField.MaxClouds),
 					MinLength = minLength,
 					MaxLength = maxLength,
 					SmallShare = Mathf.Clamp(s.smallShare, 0.1f, 8f),
@@ -140,6 +151,12 @@ namespace Frauma.Lux {
 					Wind = flat ? wind : Vector3.zero,
 					Seed = s.seed
 				},
+				Density = density,
+				Share = 1f,
+				Opacity = 1f,
+				MaxDrawn = Mathf.Clamp(s.maxDrawn, 1, StylisedCloudField.MaxClouds),
+				ShadowSize = flat ? Mathf.Clamp(s.shadowSize, 0, 8192) : 0,
+				ShadowSoftness = Mathf.Clamp(s.shadowSoftness, 0.01f, 0.5f),
 				PlanetRadius = flat ? 0f : Mathf.Max(0f, planetRadius),
 				FarScale = farScale,
 				LevelSlack = Mathf.Clamp(s.levelSlackDegrees, 5f, 90f),
@@ -155,6 +172,18 @@ namespace Frauma.Lux {
 				Light = new Vector4(Mathf.Clamp(s.softness, 0.01f, 1f), Mathf.Max(0f, s.edgeLight), Mathf.Max(0f, s.glow), Mathf.Max(0f, s.halo)),
 				March = new Vector4(Mathf.Clamp(s.steps, MinSteps, MaxSteps), Mathf.Clamp(s.lightSteps, 2, MaxLightSteps), fadeStart, 1f / (fadeEnd - fadeStart))
 			};
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudParams.WithArea"]/*'/>
+		public StylisedCloudParams WithArea(Vector4 area) {
+			var copy = this;
+			if (!Layout.Flat) {
+				return copy;
+			}
+			copy.Layout.Tile = 2f * area.z;
+			copy.Layout.TileZ = 2f * area.w;
+			copy.Layout.Count = Mathf.Clamp(Mathf.RoundToInt(Density * copy.Layout.Tile * copy.Layout.TileZ), 0, StylisedCloudField.MaxClouds);
+			return copy;
 		}
 
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudParams.WithQuality"]/*'/>

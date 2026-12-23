@@ -43,6 +43,8 @@ For flat ground use `VolumetricCloudParams.FromFlat(settings, ambientTopLinear, 
 
 Set `CloudSettings.type` to `CloudType.Stylised` for single clouds painted like an anime sky instead: ragged, crisp edges with a few wispy stretches, a white sunlit band over flat blue shade, and tails that break into scraps, yet solid from below and from every side. The default stays `Volumetric`. Everything above works the same way (the noise volume is not needed; their shapes are modelled on the GPU the first time they are drawn, which needs compute shaders), and their own settings are in `CloudSettings.stylised`. Use `.WithBrightness(value)` to dim either type at night.
 
+Over a map seen from above, use `.WithArea(rect, edgeFade)` so the layer is laid out once for the map, `.WithFade(start, end)` to follow the camera's zoom, `Stylised.Share` for the weather and `stylised.maxDrawn` for how many clouds may be in view. With `stylised.shadowSize` above 0 they throw shadows: include `Shaders/CloudShadow.hlsl` and call `FraumaCloudShadow(xz)`.
+
 ## Installation
 
 From the root of your Unity project:

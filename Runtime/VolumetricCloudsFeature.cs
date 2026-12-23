@@ -36,21 +36,29 @@ namespace Frauma.Lux {
 		VolumetricCloudsPass pass;
 		StylisedCloudsPass stylisedPass;
 		StylisedCloudsCompositePass stylisedComposite;
+		StylisedCloudShadowsPass stylisedShadows;
+		StylisedCloudShapes shapes;
 
 		// The sky hides its stars behind the clouds, so they are traced before it is drawn.
 		static RenderPassEvent TraceEvent(RenderPassEvent composite) => composite < RenderPassEvent.BeforeRenderingSkybox ? composite : RenderPassEvent.BeforeRenderingSkybox;
 
 		public override void Create() {
-			stylisedPass?.Dispose();
+			stylisedShadows?.Dispose();
+			shapes?.Dispose();
+			shapes = new StylisedCloudShapes();
+			var field = new StylisedCloudField();
 			// By default clouds are far: a fog pass that should lie over them must run after this event.
 			pass = new VolumetricCloudsPass {
 				renderPassEvent = passEvent
 			};
-			stylisedPass = new StylisedCloudsPass {
+			stylisedPass = new StylisedCloudsPass(field, shapes) {
 				renderPassEvent = TraceEvent(passEvent)
 			};
 			stylisedComposite = new StylisedCloudsCompositePass {
 				renderPassEvent = passEvent
+			};
+			stylisedShadows = new StylisedCloudShadowsPass(field, shapes) {
+				renderPassEvent = RenderPassEvent.BeforeRenderingPrePasses
 			};
 		}
 
@@ -74,6 +82,9 @@ namespace Frauma.Lux {
 				if (!stylisedPass.Setup(material)) {
 					return;
 				}
+				if (stylisedShadows.Setup(material)) {
+					renderer.EnqueuePass(stylisedShadows);
+				}
 				stylisedPass.ConfigureInput(ScriptableRenderPassInput.Depth);
 				stylisedPass.requiresIntermediateTexture = true;
 				renderer.EnqueuePass(stylisedPass);
@@ -89,7 +100,8 @@ namespace Frauma.Lux {
 		}
 
 		protected override void Dispose(bool disposing) {
-			stylisedPass?.Dispose();
+			stylisedShadows?.Dispose();
+			shapes?.Dispose();
 			CoreUtils.Destroy(material);
 			material = null;
 		}

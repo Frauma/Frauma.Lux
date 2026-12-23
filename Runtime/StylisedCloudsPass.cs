@@ -16,6 +16,35 @@ namespace Frauma.Lux {
 		}
 	}
 
+	// Shader values of the clouds' bodies, shared by the picture and the shadows.
+	[Unity.Scripting.LifecycleManagement.NoAutoStaticsCleanup]
+	static class StylisedCloudIds {
+		public static readonly int Place = Shader.PropertyToID("_FraumaSCPlace");
+		public static readonly int Along = Shader.PropertyToID("_FraumaSCAlong");
+		public static readonly int Up = Shader.PropertyToID("_FraumaSCUp");
+		public static readonly int Size = Shader.PropertyToID("_FraumaSCSize");
+		public static readonly int State = Shader.PropertyToID("_FraumaSCState");
+		public static readonly int Shapes = Shader.PropertyToID("_FraumaSCShapes");
+		public static readonly int Detail = Shader.PropertyToID("_FraumaSCDetail");
+		public static readonly int Box = Shader.PropertyToID("_FraumaSCBox");
+		public static readonly int Edge = Shader.PropertyToID("_FraumaSCEdge");
+
+		public static void SetBatch(MaterialPropertyBlock block, StylisedCloudField field) {
+			block.SetVectorArray(Place, field.Place);
+			block.SetVectorArray(Along, field.Along);
+			block.SetVectorArray(Up, field.Up);
+			block.SetVectorArray(Size, field.Size);
+			block.SetVectorArray(State, field.State);
+		}
+
+		public static void SetBodies(MaterialPropertyBlock block, StylisedCloudShapes shapes, in StylisedCloudParams clouds, float churn) {
+			block.SetTexture(Shapes, shapes.Shapes);
+			block.SetTexture(Detail, shapes.Detail);
+			block.SetVector(Box, new Vector4(clouds.Box.x, clouds.Box.y, clouds.Box.z, churn));
+			block.SetVector(Edge, clouds.Edge);
+		}
+	}
+
 	/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudsPass"]/*'/>
 	sealed class StylisedCloudsPass : ScriptableRenderPass {
 		const int StylisedPass = 2;
@@ -25,15 +54,7 @@ namespace Frauma.Lux {
 		static class Ids {
 			public static readonly int CameraDepth = Shader.PropertyToID("_CameraDepthTexture");
 			public static readonly int DepthSize = Shader.PropertyToID("_FraumaVCDepthSize");
-			public static readonly int Place = Shader.PropertyToID("_FraumaSCPlace");
-			public static readonly int Along = Shader.PropertyToID("_FraumaSCAlong");
-			public static readonly int Up = Shader.PropertyToID("_FraumaSCUp");
-			public static readonly int Size = Shader.PropertyToID("_FraumaSCSize");
-			public static readonly int State = Shader.PropertyToID("_FraumaSCState");
-			public static readonly int Shapes = Shader.PropertyToID("_FraumaSCShapes");
-			public static readonly int Detail = Shader.PropertyToID("_FraumaSCDetail");
-			public static readonly int Box = Shader.PropertyToID("_FraumaSCBox");
-			public static readonly int Edge = Shader.PropertyToID("_FraumaSCEdge");
+			public static readonly int Opacity = Shader.PropertyToID("_FraumaSCOpacity");
 			public static readonly int Sun = Shader.PropertyToID("_FraumaSCSun");
 			public static readonly int Top = Shader.PropertyToID("_FraumaSCTop");
 			public static readonly int Base = Shader.PropertyToID("_FraumaSCBase");
@@ -67,13 +88,15 @@ namespace Frauma.Lux {
 		}
 
 		readonly MaterialPropertyBlock block = new MaterialPropertyBlock();
-		readonly StylisedCloudField field = new StylisedCloudField();
-		readonly StylisedCloudShapes shapes = new StylisedCloudShapes();
+		readonly StylisedCloudField field;
+		readonly StylisedCloudShapes shapes;
 		readonly ProfilingSampler coverSampler = new ProfilingSampler("Frauma Cloud Cover");
 		Material material;
 		LocalKeyword morph;
 
-		public StylisedCloudsPass() {
+		public StylisedCloudsPass(StylisedCloudField cloudField, StylisedCloudShapes cloudShapes) {
+			field = cloudField;
+			shapes = cloudShapes;
 			profilingSampler = new ProfilingSampler("Frauma Stylised Clouds");
 		}
 
@@ -86,15 +109,13 @@ namespace Frauma.Lux {
 			return shapes.Ensure(VolumetricClouds.Current.Stylised.Box);
 		}
 
-		public void Dispose() => shapes.Dispose();
-
 		public override void RecordRenderGraph(RenderGraph renderGraph, ContextContainer frameData) {
 			var resources = frameData.Get<UniversalResourceData>();
 			if (material == null || resources.isActiveTargetBackBuffer || !resources.cameraDepthTexture.IsValid() || !resources.activeColorTexture.IsValid()) {
 				return;
 			}
 			var clouds = VolumetricClouds.Current;
-			if (!clouds.Enabled || clouds.Type != CloudType.Stylised) {
+			if (!clouds.Enabled || clouds.Type != CloudType.Stylised || clouds.Stylised.Opacity <= 0f) {
 				return;
 			}
 			var depthInfo = renderGraph.GetRenderTargetInfo(resources.cameraDepthTexture);
@@ -149,20 +170,13 @@ namespace Frauma.Lux {
 				builder.AllowGlobalStateModification(true);
 				builder.SetRenderFunc(static (DrawData d, RasterGraphContext context) => {
 					var c = d.Clouds;
-					int count = d.Field.Gather(d.Camera, d.PatternToWorld, d.Drift, d.Area, d.AreaFade, c.Base.w, c.March.z, c.FarScale);
+					int count = d.Field.Gather(d.Camera, d.PatternToWorld, d.Drift, d.Area, d.AreaFade, c.Base.w, c.March.z, c.FarScale, c.Share, c.MaxDrawn);
 					if (count == 0) {
 						return;
 					}
 					d.Block.Clear();
-					d.Block.SetVectorArray(Ids.Place, d.Field.Place);
-					d.Block.SetVectorArray(Ids.Along, d.Field.Along);
-					d.Block.SetVectorArray(Ids.Up, d.Field.Up);
-					d.Block.SetVectorArray(Ids.Size, d.Field.Size);
-					d.Block.SetVectorArray(Ids.State, d.Field.State);
-					d.Block.SetTexture(Ids.Shapes, d.Shapes.Shapes);
-					d.Block.SetTexture(Ids.Detail, d.Shapes.Detail);
-					d.Block.SetVector(Ids.Box, new Vector4(c.Box.x, c.Box.y, c.Box.z, d.Churn));
-					d.Block.SetVector(Ids.Edge, c.Edge);
+					StylisedCloudIds.SetBodies(d.Block, d.Shapes, c, d.Churn);
+					d.Block.SetFloat(Ids.Opacity, c.Opacity);
 					d.Block.SetVector(Ids.Sun, c.Sun);
 					d.Block.SetVector(Ids.Top, c.Top);
 					d.Block.SetVector(Ids.Base, c.Base);
@@ -172,7 +186,11 @@ namespace Frauma.Lux {
 					d.Block.SetTexture(Ids.CameraDepth, (RTHandle)d.Depth);
 					d.Block.SetVector(Ids.DepthSize, d.DepthSize);
 					context.cmd.SetKeyword(d.Material, d.Morph, d.Field.Morphing > 0);
-					context.cmd.DrawProcedural(Matrix4x4.identity, d.Material, StylisedPass, MeshTopology.Triangles, BoxVertices, count, d.Block);
+					for (int start = 0; start < count; start += StylisedCloudField.MaxDrawn) {
+						int batch = d.Field.Batch(start);
+						StylisedCloudIds.SetBatch(d.Block, d.Field);
+						context.cmd.DrawProcedural(Matrix4x4.identity, d.Material, StylisedPass, MeshTopology.Triangles, BoxVertices, batch, d.Block);
+					}
 				});
 			}
 

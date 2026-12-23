@@ -46,6 +46,7 @@ namespace Frauma.Lux {
 		public bool Enabled;
 		public CloudType Type;
 		public bool Flat;
+		public float GroundHeight;
 		public Vector4 Shell;
 		public Vector4 Shape;
 		public Vector4 Cover;
@@ -87,6 +88,7 @@ namespace Frauma.Lux {
 			float bottom = groundHeight + Mathf.Max(0f, clouds.baseAltitude);
 			var values = Common(clouds, ambientTopLinear, ambientBottomLinear, Vector3.up);
 			values.Flat = true;
+			values.GroundHeight = groundHeight;
 			// A planet radius of 0 tells the shader the layer is flat.
 			values.Shell = new Vector4(0f, bottom, bottom + thickness, 1f / thickness);
 			values.WindVelocity = WindDirectionAt(Vector3.up, clouds.windAngleDegrees) * Mathf.Max(0f, clouds.windSpeed);
@@ -101,6 +103,19 @@ namespace Frauma.Lux {
 			var copy = this;
 			copy.Area = new Vector4(area.center.x, area.center.y, Mathf.Max(0.01f, area.width * 0.5f), Mathf.Max(0.01f, area.height * 0.5f));
 			copy.AreaFade = Mathf.Max(0.01f, edgeFade);
+			copy.Stylised = copy.Stylised.WithArea(copy.Area);
+			return copy;
+		}
+
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="VolumetricCloudParams.WithFade"]/*'/>
+		public VolumetricCloudParams WithFade(float start, float end) {
+			var copy = this;
+			start = Mathf.Max(0f, start);
+			end = Mathf.Max(start + 1f, end);
+			copy.FadeEnd = end;
+			copy.March.z = copy.Stylised.March.z = start;
+			copy.March.w = copy.Stylised.March.w = 1f / (end - start);
+			copy.Stylised.Base.w = end;
 			return copy;
 		}
 
