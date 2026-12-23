@@ -8,7 +8,8 @@
 // ambient gradient from ground bounce at the base to sky at the top. Writes in-scattered light (rgb) and transmittance
 // (a), faded out with distance. Pass 1 (Composite), at full resolution: depth-aware upsample, then colour * T + scatter.
 // Pass 2 (Stylised) is the other cloud type, drawn by StylisedCloudsPass instead of the first two: one box per cloud, far
-// to near, marched through a baked distance field at full resolution (StylisedClouds.hlsl).
+// to near, marched through a baked distance field at full resolution (StylisedClouds.hlsl), into a picture of their own and
+// a mask of what they hide (CloudCover.hlsl), before the sky is drawn. Pass 3 (StylisedComposite) lays that over the camera's.
 Shader "Hidden/Frauma/Lux/VolumetricClouds"
 {
 	SubShader
@@ -368,14 +369,14 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 		Pass
 		{
 			Name "Stylised"
-			// Premultiplied colour and coverage.
+			// Premultiplied colour and coverage; the same for the mask.
 			Blend One OneMinusSrcAlpha
-			ColorMask RGB
 
 			HLSLPROGRAM
 			#pragma target 3.5
 			#pragma vertex VertCloud
 			#pragma fragment FragCloud
+			#pragma multi_compile_local _ FRAUMA_SC_MORPH
 
 			#include "StylisedClouds.hlsl"
 
@@ -385,7 +386,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 			float4 _FraumaSCAlong[SC_MAX_CLOUDS]; // xyz direction of its length, w half length
 			float4 _FraumaSCUp[SC_MAX_CLOUDS];    // xyz its up, w height
 			float4 _FraumaSCSize[SC_MAX_CLOUDS];  // x half depth, y opacity, z shape + SC_VARIANTS * mirrored (1 along, 2 across, 3 both), w 1 / radius of its sideways curl
-			float4 _FraumaSCState[SC_MAX_CLOUDS]; // x how much of it has formed, 0..1
+			float4 _FraumaSCState[SC_MAX_CLOUDS]; // x how far it has morphed, 0 at rest, yz angles to the frames of its billows and of its old body, w how that was mirrored
 			float4 _FraumaSCPlanet;               // x planet radius, 0 over flat ground
 
 			struct CloudVaryings
@@ -396,7 +397,8 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				nointerpolation float4 along : TEXCOORD2;
 				nointerpolation float4 up : TEXCOORD3;
 				nointerpolation float4 size : TEXCOORD4; // x half depth, y opacity, z how much of the light the planet lets by, w shape + SC_VARIANTS * mirrored
-				nointerpolation float3 bend : TEXCOORD5; // 1 / radius: x down around the planet, y sideways; z how much of it has formed
+				nointerpolation float4 bend : TEXCOORD5; // 1 / radius: x down around the planet, y sideways; z how far it has morphed, w how its old body was mirrored
+				nointerpolation float4 turns : TEXCOORD6; // cos and sin: xy to the frame of its billows, zw of its old body
 			};
 
 			CloudVaryings VertCloud(uint vertexID : SV_VertexID, uint instanceID : SV_InstanceID)
@@ -407,7 +409,9 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				output.up = _FraumaSCUp[instanceID];
 				float4 size = _FraumaSCSize[instanceID];
 				output.size = float4(size.xy, 1.0, size.z);
-				output.bend = float3(_FraumaSCPlanet.x > 0.0 ? 1.0 / max(length(output.place.xyz), 1.0) : 0.0, size.w, _FraumaSCState[instanceID].x);
+				float4 state = _FraumaSCState[instanceID];
+				output.bend = float4(_FraumaSCPlanet.x > 0.0 ? 1.0 / max(length(output.place.xyz), 1.0) : 0.0, size.w, state.x, state.w);
+				output.turns = float4(cos(state.y), sin(state.y), cos(state.z), sin(state.z));
 
 				// Two triangles on each of six faces; the winding does not matter, as nothing is culled.
 				uint face = vertexID / 6;
@@ -416,7 +420,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				float side = (face & 1) ? 1.0 : -1.0;
 				float3 unit = face < 2 ? float3(side, quad) : (face < 4 ? float3(quad.x, side, quad.y) : float3(quad, side));
 				float3 centre, halfBox;
-				SCBounds(output.along.w, output.up.w, output.size.x, output.bend.x, output.bend.y, centre, halfBox);
+				SCBounds(output.along.w, output.up.w, output.size.x, output.bend.x, output.bend.y, output.bend.z, output.turns.zw, centre, halfBox);
 				float3 local = centre + unit * halfBox;
 				float3 across = cross(output.along.xyz, output.up.xyz);
 				output.positionWS = output.place.xyz + output.along.xyz * local.x + output.up.xyz * local.y + across * local.z;
@@ -438,7 +442,13 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				return output;
 			}
 
-			float4 FragCloud(CloudVaryings input) : SV_Target
+			struct CloudTargets
+			{
+				float4 color : SV_Target0;
+				float4 cover : SV_Target1; // r how much it hides of what lies behind; a the same, for the blend
+			};
+
+			CloudTargets FragCloud(CloudVaryings input)
 			{
 				float3 along = input.along.xyz;
 				float3 up = input.up.xyz;
@@ -453,7 +463,7 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 
 				// Each ray crosses the box twice: draw at the far side only, which is there even with the camera inside.
 				float3 centre, halfBox;
-				SCBounds(input.along.w, input.up.w, input.size.x, input.bend.x, input.bend.y, centre, halfBox);
+				SCBounds(input.along.w, input.up.w, input.size.x, input.bend.x, input.bend.y, input.bend.z, input.turns.zw, centre, halfBox);
 				float2 box = SCRayBox(origin - centre, ray, halfBox);
 				if (abs(boxDistance - box.x) < abs(boxDistance - box.y))
 				{
@@ -490,10 +500,34 @@ Shader "Hidden/Frauma/Lux/VolumetricClouds"
 				}
 
 				float pixelAngle = 2.0 / (abs(UNITY_MATRIX_P._m11) * _FraumaVCDepthSize.y);
-				StylisedCloud cloud = SCMakeCloud(input.along.w, input.up.w, input.size.x, input.place.w, fmod(input.size.w, SC_VARIANTS), floor(input.size.w / SC_VARIANTS), input.bend.x, input.bend.y, input.bend.z);
+				StylisedCloud cloud = SCMakeCloud(input.along.w, input.up.w, input.size.x, input.place.w, fmod(input.size.w, SC_VARIANTS), floor(input.size.w / SC_VARIANTS), input.bend.x, input.bend.y, input.turns.xy, input.bend.z, input.turns.zw, input.bend.w);
 				float3 light = normalize(_MainLightPosition.xyz);
 				float3 lightLocal = float3(dot(light, along), dot(light, up), dot(light, across));
-				return SCTrace(cloud, origin, ray, limit, pixelAngle, lightLocal, _MainLightColor.rgb * input.size.z) * input.size.y;
+				CloudTargets output;
+				float hides;
+				output.color = SCTrace(cloud, origin, ray, limit, pixelAngle, lightLocal, _MainLightColor.rgb * input.size.z, hides) * input.size.y;
+				output.cover = hides * input.size.y;
+				return output;
+			}
+			ENDHLSL
+		}
+
+		Pass
+		{
+			Name "StylisedComposite"
+			Blend One OneMinusSrcAlpha
+			ColorMask RGB
+
+			HLSLPROGRAM
+			#pragma target 3.5
+			#pragma vertex Vert
+			#pragma fragment FragStylisedComposite
+
+			TEXTURE2D_FLOAT(_FraumaSCPicture);
+
+			float4 FragStylisedComposite(Varyings input) : SV_Target
+			{
+				return LOAD_TEXTURE2D(_FraumaSCPicture, (uint2)input.positionCS.xy);
 			}
 			ENDHLSL
 		}

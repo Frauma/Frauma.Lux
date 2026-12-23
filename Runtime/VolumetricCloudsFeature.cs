@@ -26,7 +26,8 @@ namespace Frauma.Lux {
 					pass.renderPassEvent = value;
 				}
 				if (stylisedPass != null) {
-					stylisedPass.renderPassEvent = value;
+					stylisedPass.renderPassEvent = TraceEvent(value);
+					stylisedComposite.renderPassEvent = value;
 				}
 			}
 		}
@@ -34,6 +35,10 @@ namespace Frauma.Lux {
 		Material material;
 		VolumetricCloudsPass pass;
 		StylisedCloudsPass stylisedPass;
+		StylisedCloudsCompositePass stylisedComposite;
+
+		// The sky hides its stars behind the clouds, so they are traced before it is drawn.
+		static RenderPassEvent TraceEvent(RenderPassEvent composite) => composite < RenderPassEvent.BeforeRenderingSkybox ? composite : RenderPassEvent.BeforeRenderingSkybox;
 
 		public override void Create() {
 			stylisedPass?.Dispose();
@@ -42,6 +47,9 @@ namespace Frauma.Lux {
 				renderPassEvent = passEvent
 			};
 			stylisedPass = new StylisedCloudsPass {
+				renderPassEvent = TraceEvent(passEvent)
+			};
+			stylisedComposite = new StylisedCloudsCompositePass {
 				renderPassEvent = passEvent
 			};
 		}
@@ -69,6 +77,9 @@ namespace Frauma.Lux {
 				stylisedPass.ConfigureInput(ScriptableRenderPassInput.Depth);
 				stylisedPass.requiresIntermediateTexture = true;
 				renderer.EnqueuePass(stylisedPass);
+				stylisedComposite.Setup(material);
+				stylisedComposite.requiresIntermediateTexture = true;
+				renderer.EnqueuePass(stylisedComposite);
 				return;
 			}
 			pass.Setup(material, noise);

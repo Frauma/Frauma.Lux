@@ -204,7 +204,7 @@
     <c>altitudeSpread</c> (m) sets clouds at different heights. Over flat ground they lie along the wind, around a planet
     level in the sky as the viewer sees it (<see cref="StylisedCloudField.Follow"/>), both give or take
     <c>headingSpreadDegrees</c>. A cloud in sight never turns: one that comes to lean more than <c>levelSlackDegrees</c>
-    (5..90) further, as the viewer walks around it, dissolves and forms again level over <c>reformSeconds</c>. Around a
+    (5..90) further, as the viewer walks around it, slowly changes shape into one that lies level, over <c>morphSeconds</c>. Around a
     planet a cloud wraps the shell it lies on. <c>curlDegrees</c> (0..65) is how far its ends sink at most, as a turn from
     end to end (at least 40% of it; over flat ground, that much either way), and <c>longCurlDegrees</c> (0..65) the most a
     cloud of <c>maxLength</c> turns, shorter ones in proportion up to 65. <c>farScale</c> (1..3) is how much larger
@@ -281,22 +281,46 @@
     They are laid anew while out of sight: past the horizon or the fade, or out of the picture (<paramref name="look"/> is
     the view direction, <paramref name="viewAngle"/> the angle (radians) from there to a corner) for a few seconds. A
     cloud therefore comes up level and stays so for anyone walking toward it. One the viewer walks around until it leans too
-    far dissolves and forms again, a few at a time; near the zenith any way will do. A jump, a new layout or
+    far morphs, at most <c>MostMorphing</c> at a time: its solid body reshapes in place into the new, level one, which is also
+    mirrored end for end, so nothing seems to turn. It never thins out, and a morph always runs to its end, even if another way
+    is level by then: the next one starts from there. Near the zenith any way will do. A jump, a new layout or
     <paramref name="time"/> (s) running backward lays all of them at once. Call it for one camera only, each frame; it does
     nothing over flat ground and does not allocate.</summary>
   </member>
 
   <member name="StylisedCloudField.Gather">
-    <summary>Fills <c>Place</c>, <c>Along</c>, <c>Up</c>, <c>Size</c> and <c>State</c> (x how much of it has formed, 0..1) with the clouds within the fade distance, farthest
+    <summary>Fills <c>Place</c>, <c>Along</c>, <c>Up</c>, <c>Size</c> and <c>State</c> (x how far it has morphed, 0 at rest and below 1, y and z the angles
+    (radians) around its up to the frames of its billows, which never turn, and of the body it had, w how that was mirrored) with the clouds within the fade distance, farthest
     first, and returns how many (at most <c>MaxDrawn</c>, the nearest). <paramref name="area"/> is centre x, z and half
     size x, z; a half size of 0 means everywhere. Clouds grow from their own size at <paramref name="fadeStart"/> to
     <paramref name="farScale"/> times that at <paramref name="fadeEnd"/>. Does not allocate.</summary>
   </member>
 
+  <member name="StylisedCloudField.Morphing">
+    <summary>How many clouds are changing shape now. The shader's <c>FRAUMA_SC_MORPH</c> is on only while there are any.</summary>
+  </member>
+
+  <member name="StylisedCloudsFrame">
+    <summary>What <see cref="StylisedCloudsPass"/> drew for a camera, until <see cref="StylisedCloudsCompositePass"/> has used it:
+    the clouds' picture (premultiplied) and their cover.</summary>
+  </member>
+
   <member name="StylisedCloudsPass">
-    <summary>Draws the stylised clouds with the third pass of <c>Shaders/VolumetricClouds.shader</c>: one box per cloud, far to
+    <summary>Traces the stylised clouds with the third pass of <c>Shaders/VolumetricClouds.shader</c>: one box per cloud, far to
     near, at full resolution, each pixel marching through the cloud's baked distances
-    (<c>Shaders/StylisedClouds.hlsl</c>). Not made for single-pass stereo.</summary>
+    (<c>Shaders/StylisedClouds.hlsl</c>). It runs before the skybox and draws into a picture of its own and into the cover: how
+    much of the sky the clouds hide, whatever their fade. A sky shader that includes <c>Shaders/CloudCover.hlsl</c> dims its
+    stars by it; there is a cover only between this pass and the composite, so no camera sees another's. Not made for
+    single-pass stereo.</summary>
+  </member>
+
+  <member name="StylisedCloudsCompositePass">
+    <summary>Lays the clouds' picture over the camera's at the feature's event, after the skybox by default, and ends the
+    cover.</summary>
+  </member>
+
+  <member name="StylisedCloudsCompositePass.Setup">
+    <summary>Call before enqueueing.</summary>
   </member>
 
   <member name="VolumetricCloudParams">
@@ -386,7 +410,8 @@
 
   <member name="VolumetricCloudsFeature.PassEvent">
     <summary>When the clouds are drawn; after the skybox by default. Use <c>AfterRenderingTransparents</c> when the camera
-    looks down through the clouds at transparent things (map borders, water), or those are drawn over them.</summary>
+    looks down through the clouds at transparent things (map borders, water), or those are drawn over them. Stylised clouds are
+    traced before the skybox all the same, and laid over the picture at this event.</summary>
   </member>
 
   <member name="VolumetricCloudsPass">

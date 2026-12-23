@@ -23,7 +23,7 @@ namespace Frauma.Lux {
 		public float curlDegrees = 50f;
 		public float longCurlDegrees = 65f;
 		public float levelSlackDegrees = 25f;
-		public float reformSeconds = 16f;
+		public float morphSeconds = 20f;
 		public float farScale = 1f;
 		public float billowSize = 18f;
 		public float billowDepth = 0.15f;
@@ -86,7 +86,7 @@ namespace Frauma.Lux {
 		public float ChurnSpeed;
 		public float FarScale;
 		public float LevelSlack;
-		public float ReformSeconds;
+		public float MorphSeconds;
 		public Vector4 Box;
 		public Vector4 Edge;
 		public Vector4 Sun;
@@ -143,7 +143,7 @@ namespace Frauma.Lux {
 				PlanetRadius = flat ? 0f : Mathf.Max(0f, planetRadius),
 				FarScale = farScale,
 				LevelSlack = Mathf.Clamp(s.levelSlackDegrees, 5f, 90f),
-				ReformSeconds = Mathf.Max(1f, s.reformSeconds),
+				MorphSeconds = Mathf.Max(1f, s.morphSeconds),
 				// The billows' tile drifts through the clouds, a whole tile per wrap.
 				ChurnSpeed = Mathf.Max(0f, clouds.evolveSpeed) / billowSize,
 				// A cloud is 2 long in the shapes' own space.

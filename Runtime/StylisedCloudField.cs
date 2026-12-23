@@ -34,15 +34,19 @@ namespace Frauma.Lux {
 		// Near the zenith no way is level, so the slack widens to a quarter turn between these sines of the elevation (45 to 70 degrees).
 		const float StrictBelow = 0.707f;
 		const float FreeAbove = 0.94f;
-		// At most this many clouds dissolve and form again at a time.
-		const int MostReforming = 3;
+		// At most this many clouds morph at a time.
+		public const int MostMorphing = 3;
 		const float UnseenSeconds = 3f;
 
 		StylisedCloudLayout layout;
 		StylisedCloud[] clouds = Array.Empty<StylisedCloud>();
 		bool built;
-		float[] formed = Array.Empty<float>();
-		bool[] dissolving = Array.Empty<bool>();
+		// Over flat ground and at rest 0, else how far a cloud has changed from the body it had into the one it has, below 1.
+		float[] morph = Array.Empty<float>();
+		Vector3[] past = Array.Empty<Vector3>();
+		int[] pastMirror = Array.Empty<int>();
+		// The way each cloud first lay: its billows keep to that when its heading changes, so they never turn.
+		Vector3[] still = Array.Empty<Vector3>();
 		float[] unseen = Array.Empty<float>();
 		bool following;
 		double followedAt;
@@ -58,6 +62,9 @@ namespace Frauma.Lux {
 
 		public ReadOnlySpan<StylisedCloud> Clouds => clouds;
 
+		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField.Morphing"]/*'/>
+		public int Morphing { get; private set; }
+
 		/// <include file='../Docs~/docs.xml' path='docs/member[@name="StylisedCloudField.Build"]/*'/>
 		public void Build(in StylisedCloudLayout wanted) {
 			if (built && layout.Equals(wanted)) {
@@ -67,11 +74,13 @@ namespace Frauma.Lux {
 			built = true;
 			int count = Mathf.Clamp(wanted.Count, 0, MaxClouds);
 			clouds = new StylisedCloud[count];
-			formed = new float[count];
-			dissolving = new bool[count];
+			morph = new float[count];
+			past = new Vector3[count];
+			pastMirror = new int[count];
+			still = new Vector3[count];
 			unseen = new float[count];
-			Array.Fill(formed, 1f);
 			following = false;
+			Morphing = 0;
 			var random = new Hash((uint)wanted.Seed);
 			// Its own numbers, so that a cloud that changes shape moves no other.
 			var reshape = new Hash((uint)wanted.Seed + 7919u);
@@ -98,6 +107,7 @@ namespace Frauma.Lux {
 				}
 				best.Variant = Unlike(best, i, ref reshape);
 				clouds[i] = best;
+				still[i] = best.Along;
 			}
 		}
 
@@ -115,13 +125,8 @@ namespace Frauma.Lux {
 			following = true;
 			followedAt = time;
 			followedFrom = zenith;
-			// Half of it to dissolve, half to form.
-			float step = 2f * passed / Mathf.Max(0.1f, p.ReformSeconds);
+			float step = passed / Mathf.Max(0.1f, p.MorphSeconds);
 			float sight = SightAngle(viewer.magnitude, p.PlanetRadius, p.Base.w);
-			int reforming = 0;
-			for (int i = 0; i < clouds.Length; i++) {
-				reforming += formed[i] < 1f ? 1 : 0;
-			}
 			for (int i = 0; i < clouds.Length; i++) {
 				ref var cloud = ref clouds[i];
 				if (!Level(cloud, zenith, out var level)) {
@@ -132,8 +137,7 @@ namespace Frauma.Lux {
 				float scale = Scale(distance, p.March.z, p.Base.w, p.FarScale);
 				if (settle || IsHidden(cloud, zenith, scale, sight)) {
 					cloud.Along = level;
-					formed[i] = 1f;
-					dissolving[i] = false;
+					Rest(i);
 					unseen[i] = 0f;
 					continue;
 				}
@@ -146,27 +150,35 @@ namespace Frauma.Lux {
 				bool seen = Vector3.Dot(look, offset) > distance * Mathf.Cos(Mathf.Min(Mathf.PI, viewAngle + wide));
 				unseen[i] = seen ? 0f : unseen[i] + passed;
 				if (unseen[i] > UnseenSeconds) {
-					// Nobody is looking: no need to dissolve.
+					// Nobody is looking: no need to morph.
 					if (turned > 0.5f * slack) {
 						cloud.Along = level;
 					}
-					formed[i] = 1f;
-					dissolving[i] = false;
+					Rest(i);
 				}
-				else if (dissolving[i]) {
-					formed[i] = Mathf.Max(0f, formed[i] - step);
-					if (formed[i] <= 0f) {
-						cloud.Along = level;
-						dissolving[i] = false;
+				else if (morph[i] > 0f) {
+					// Always to the end, even if another way is level by now: from there it may start again.
+					morph[i] += step;
+					if (morph[i] >= 1f) {
+						Rest(i);
 					}
 				}
-				else if (formed[i] < 1f) {
-					formed[i] = Mathf.Min(1f, formed[i] + step);
+				else if (slant > slack && Morphing < MostMorphing) {
+					past[i] = cloud.Along;
+					pastMirror[i] = cloud.Mirror;
+					cloud.Along = level;
+					// End for end, so that no head seems to swing around to its new place.
+					cloud.Mirror ^= 1;
+					morph[i] = Mathf.Clamp(step, 1e-4f, 0.99f);
+					Morphing++;
 				}
-				else if (slant > slack && reforming < MostReforming) {
-					dissolving[i] = true;
-					reforming++;
-				}
+			}
+		}
+
+		void Rest(int i) {
+			if (morph[i] > 0f) {
+				morph[i] = 0f;
+				Morphing--;
 			}
 		}
 
@@ -249,10 +261,14 @@ namespace Frauma.Lux {
 				Along[n] = new Vector4(along.x, along.y, along.z, cloud.HalfLength * scale);
 				Up[n] = new Vector4(up.x, up.y, up.z, cloud.Height * scale);
 				Size[n] = new Vector4(cloud.HalfDepth * scale, Mask(position, area, areaFade), cloud.Variant + StylisedCloudShapes.Variants * cloud.Mirror, cloud.Curl / scale);
-				State[n] = new Vector4(formed[order[n]], 0f, 0f, 0f);
+				float grown = morph[order[n]];
+				State[n] = new Vector4(grown, Turn(cloud, still[order[n]]), grown > 0f ? Turn(cloud, past[order[n]]) : 0f, pastMirror[order[n]]);
 			}
 			return count;
 		}
+
+		// The angle (radians) from a cloud's heading around its up to another, as SCTurn in StylisedClouds.hlsl takes it.
+		static float Turn(in StylisedCloud cloud, Vector3 other) => Mathf.Atan2(Vector3.Dot(Vector3.Cross(cloud.Along, cloud.Up), other), Vector3.Dot(cloud.Along, other));
 
 		Vector3 WorldPosition(in StylisedCloud cloud, Vector3 camera, Quaternion patternToWorld, Vector3 drift) {
 			if (!layout.Flat) {
